@@ -1,4 +1,4 @@
-﻿# Build output
+# Build output
 [Bb]in/
 [Oo]bj/
 [Dd]ebug/
@@ -40,3 +40,5 @@ Desktop.ini
 !.env.example
 secrets/
 credentials/
+
+# 注意：third_party\sqlite3.dll 为必需原生依赖，刻意保留入库，勿加入忽略规则。
