@@ -1,0 +1,214 @@
+using GasM.Core.Data;
+using GasM.Core.Git;
+using GasM.Core.Models;
+
+namespace GasM.Core.App;
+
+/// <summary>
+/// 引擎宿主：管理多个 RepoSession（每仓库一个真实 SyncEngine），提供添加/移除/启停/暂停恢复，
+/// 以及 Stop 时的确定性资源释放（引擎 Stop+Dispose → 数据库关闭）。
+/// 这是 WPF UI 与同步引擎之间的唯一编排层，也是"关闭/重启恢复"行为的可测试边界。
+/// </summary>
+public sealed class EngineHost : IDisposable, IAsyncDisposable
+{
+    private readonly Database _db;
+    private readonly Dictionary<long, RepoSession> _sessions = new();
+    private readonly object _gate = new();
+    private bool _stopped;
+
+    private EngineHost(Database db) => _db = db;
+
+    /// <summary>打开数据库并启动所有 Enabled 仓库的引擎（重启恢复入口）。</summary>
+    public static async Task<EngineHost> OpenAsync(string databasePath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(databasePath)!);
+        return await OpenAsync(Database.Open(databasePath));
+    }
+
+    public static async Task<EngineHost> OpenAsync(Database db)
+    {
+        var host = new EngineHost(db);
+        foreach (RepoInfo repo in db.Repos.GetAll())
+        {
+            if (!repo.Enabled) continue;
+            RepoSession session = host.CreateSession(repo);
+            lock (host._gate) { host._sessions[repo.Id] = session; }
+            try
+            {
+                await session.StartAsync();
+            }
+            catch
+            {
+                lock (host._gate) { host._sessions.Remove(repo.Id); }
+                session.Dispose();
+                throw;
+            }
+        }
+        return host;
+    }
+
+    /// <summary>会话集合变化（增删/启停）时触发；UI 据此刷新列表。</summary>
+    public event Action? SessionsChanged;
+
+    public IReadOnlyList<RepoSession> Sessions
+    {
+        get { lock (_gate) return _sessions.Values.ToList(); }
+    }
+
+    public RepoSession? Get(long repoId)
+    {
+        lock (_gate) return _sessions.TryGetValue(repoId, out RepoSession? s) ? s : null;
+    }
+
+    /// <summary>添加仓库：校验路径与 git 仓库有效性 → 落库 → 创建并启动引擎。</summary>
+    public async Task<RepoSession> AddRepoAsync(RepoInfo repo)
+    {
+        EnsureNotStopped();
+        if (string.IsNullOrWhiteSpace(repo.Path) || !Directory.Exists(repo.Path))
+            throw new ArgumentException("仓库路径不存在: " + repo.Path, nameof(repo));
+        if (!await new GitRepo(repo.Path).IsRepoAsync())
+            throw new ArgumentException("路径不是 git 仓库: " + repo.Path, nameof(repo));
+
+        RepoSession session;
+        lock (_gate)
+        {
+            EnsureNotStopped();
+            if (_db.Repos.GetByPath(repo.Path) != null)
+                throw new DuplicateRepoException("该路径已被管理: " + repo.Path);
+            repo.Id = _db.Repos.Add(repo);
+            session = CreateSession(repo);
+            _sessions[repo.Id] = session;
+        }
+
+        try
+        {
+            await session.StartAsync();
+        }
+        catch
+        {
+            lock (_gate) { _sessions.Remove(session.Repo.Id); }
+            session.Dispose();
+            throw;
+        }
+
+        SessionsChanged?.Invoke();
+        return session;
+    }
+
+    /// <summary>更新仓库设置。enabled=false 时停止并移除会话；enabled=true 且无会话时重建并启动。</summary>
+    public async Task UpdateRepoAsync(long repoId, bool autoCommit, bool autoPush, bool enabled)
+    {
+        EnsureNotStopped();
+        RepoInfo repo;
+        RepoSession? existing;
+        lock (_gate)
+        {
+            EnsureNotStopped();
+            repo = _db.Repos.Get(repoId) ?? throw new InvalidOperationException("仓库不存在: " + repoId);
+            _sessions.TryGetValue(repoId, out existing);
+        }
+
+        // 有会话时必须修改引擎持有的同一 RepoInfo 对象（引擎每周期实时读取），否则运行中的引擎看不到设置变化
+        RepoInfo target = existing?.Repo ?? repo;
+        target.AutoCommit = autoCommit;
+        target.AutoPush = autoPush;
+        target.Enabled = enabled;
+        _db.Repos.Update(target);
+
+        if (!enabled)
+        {
+            if (existing != null)
+            {
+                lock (_gate) { _sessions.Remove(repoId); }
+                existing.Dispose();
+            }
+        }
+        else if (existing == null)
+        {
+            RepoSession session = CreateSession(repo);
+            lock (_gate)
+            {
+                EnsureNotStopped();
+                _sessions[repoId] = session;
+            }
+            try { await session.StartAsync(); }
+            catch
+            {
+                lock (_gate) { _sessions.Remove(repoId); }
+                session.Dispose();
+                throw;
+            }
+        }
+        // 运行中切换 AutoCommit/AutoPush：RepoInfo 为引擎共享引用，引擎每周期实时读取，无需重启
+
+        SessionsChanged?.Invoke();
+    }
+
+    /// <summary>移除仓库：停止并释放引擎 → 删除数据库行。</summary>
+    public async Task RemoveRepoAsync(long repoId)
+    {
+        EnsureNotStopped();
+        RepoSession? session;
+        lock (_gate)
+        {
+            EnsureNotStopped();
+            _sessions.TryGetValue(repoId, out session);
+            _sessions.Remove(repoId);
+        }
+        session?.Dispose();
+        _db.Repos.Remove(repoId);
+        SessionsChanged?.Invoke();
+    }
+
+    public void Pause(long repoId) => Get(repoId)?.Pause();
+    public void Resume(long repoId) => Get(repoId)?.Resume();
+    public Task SyncNowAsync(long repoId) => Get(repoId)?.SyncNowAsync() ?? Task.CompletedTask;
+
+    /// <summary>从数据库实时读取单个仓库记录（UI 刷新用；停止后抛 InvalidOperationException）。</summary>
+    public RepoInfo? GetRepo(long repoId)
+    {
+        EnsureNotStopped();
+        return _db.Repos.Get(repoId);
+    }
+
+    /// <summary>从数据库实时读取全部管理仓库（UI 列表刷新用；停止后抛 InvalidOperationException）。</summary>
+    public IReadOnlyList<RepoInfo> GetRepos()
+    {
+        EnsureNotStopped();
+        return _db.Repos.GetAll();
+    }
+
+    /// <summary>停止主机：所有引擎 Stop+Dispose → 数据库关闭。幂等；之后所有操作抛 InvalidOperationException。</summary>
+    public void Stop()
+    {
+        List<RepoSession> sessions;
+        lock (_gate)
+        {
+            if (_stopped) return;
+            _stopped = true;
+            sessions = _sessions.Values.ToList();
+            _sessions.Clear();
+        }
+        foreach (RepoSession s in sessions)
+        {
+            try { s.Dispose(); } catch { /* 单个引擎释放失败不阻断其余清理 */ }
+        }
+        _db.Dispose();
+        SessionsChanged?.Invoke();
+    }
+
+    public void Dispose() => Stop();
+
+    public ValueTask DisposeAsync()
+    {
+        Stop();
+        return ValueTask.CompletedTask;
+    }
+
+    private RepoSession CreateSession(RepoInfo repo) => new(_db, repo);
+
+    private void EnsureNotStopped()
+    {
+        if (_stopped) throw new InvalidOperationException("EngineHost 已停止");
+    }
+}
