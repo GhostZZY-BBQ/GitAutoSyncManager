@@ -1,0 +1,4 @@
+--- RunD: F:\GasM_UIPI_RunD\bin\Release  (bin\Release segment, OUTSIDE repo) ---
+RunD PID=28744 IL: S-1-16-12288 = High
+--- RunE: F:\GitAutoSyncManager\GasM_UIPI_RunE  (INSIDE repo, NOT bin\Release) ---
+RunE PID=29340 IL: S-1-16-4096 = Low

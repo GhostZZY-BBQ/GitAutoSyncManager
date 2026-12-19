@@ -1,0 +1,14 @@
+=== RUN A evidence (workspace location, launched via cmd start) ===
+GasM PID=25520
+GasM Path: F:\GitAutoSyncManager\src\GasM.App\bin\Release\net10.0-windows\GasM.App.exe
+GasM Session=1 Title='Git Auto Sync Manager'
+GasM IL: S-1-16-4096 = Low
+explorer PID=11372 IL: S-1-16-12288 = High
+explorer PID=24716 IL: S-1-16-12288 = High
+total log lines now: 224 (baseline was 218)
+new lines since baseline: 6 (saved runA_newlog.txt)
+--- tray-related new lines ---
+{"ts":"2026-12-19T18:17:27.5106282\u002B08:00","level":"ERROR","msg":"shell \u62D2\u7EDD\u6258\u76D8\u56FE\u6807\u6CE8\u518C\uFF08Shell_NotifyIcon NIM_ADD \u8FD4\u56DE FALSE\uFF09","data":{"reason":"\u521D\u59CB\u6CE8\u518C","lastError":5,"shellTrayWnd":"0x30364","explorerProcessRunning":false,"hwnd":"0x1708A6","uId":1195463425,"iconHandle":"0x4DEA05EB","attribution":"shell\uFF08Explorer/\u901A\u77E5\u533A\u57DF\uFF09\u672A\u8FD0\u884C\u2014\u2014\u6CE8\u518C\u5FC5\u7136\u5931\u8D25\uFF1B\u672C\u7A0B\u5E8F\u5C06\u5468\u671F\u91CD\u8BD5\uFF0CExplorer \u5C31\u7EEA\u540E\u81EA\u52A8\u6210\u529F"}}
+{"ts":"2026-12-19T18:17:42.5149102\u002B08:00","level":"ERROR","msg":"shell \u62D2\u7EDD\u6258\u76D8\u56FE\u6807\u6CE8\u518C\uFF08Shell_NotifyIcon NIM_ADD \u8FD4\u56DE FALSE\uFF09","data":{"reason":"\u5468\u671F\u91CD\u8BD5 #1","lastError":5,"shellTrayWnd":"0x30364","explorerProcessRunning":false,"hwnd":"0x1708A6","uId":1195463425,"iconHandle":"0x4DEA05EB","attribution":"shell\uFF08Explorer/\u901A\u77E5\u533A\u57DF\uFF09\u672A\u8FD0\u884C\u2014\u2014\u6CE8\u518C\u5FC5\u7136\u5931\u8D25\uFF1B\u672C\u7A0B\u5E8F\u5C06\u5468\u671F\u91CD\u8BD5\uFF0CExplorer \u5C31\u7EEA\u540E\u81EA\u52A8\u6210\u529F"}}
+{"ts":"2026-12-19T18:17:57.5146770\u002B08:00","level":"ERROR","msg":"shell \u62D2\u7EDD\u6258\u76D8\u56FE\u6807\u6CE8\u518C\uFF08Shell_NotifyIcon NIM_ADD \u8FD4\u56DE FALSE\uFF09","data":{"reason":"\u5468\u671F\u91CD\u8BD5 #2","lastError":5,"shellTrayWnd":"0x30364","explorerProcessRunning":false,"hwnd":"0x1708A6","uId":1195463425,"iconHandle":"0x4DEA05EB","attribution":"shell\uFF08Explorer/\u901A\u77E5\u533A\u57DF\uFF09\u672A\u8FD0\u884C\u2014\u2014\u6CE8\u518C\u5FC5\u7136\u5931\u8D25\uFF1B\u672C\u7A0B\u5E8F\u5C06\u5468\u671F\u91CD\u8BD5\uFF0CExplorer \u5C31\u7EEA\u540E\u81EA\u52A8\u6210\u529F"}}
+tray line count: 3

@@ -1,0 +1,13 @@
+=== drive info (DriveType: 2=removable 3=localdisk 4=network 5=cd) ===
+
+DeviceID DriveType FileSystem VolumeName
+-------- --------- ---------- ----------
+C:               3 NTFS       
+F:               3 NTFS
+--- relaunch from WORKSPACE (stability re-check) ---
+WS-relaunch PID=21840 IL: S-1-16-4096 = Low
+--- launch from F:\GasM_UIPI_RunC (F: drive, NOT workspace, NOT bin\Release path) ---
+RunC PID=28796 Path=F:\GasM_UIPI_RunC\GasM.App.exe
+RunC IL: S-1-16-12288 = High
+--- explorer IL (reference) ---
+explorer PID=11372 IL: S-1-16-12288 = High
