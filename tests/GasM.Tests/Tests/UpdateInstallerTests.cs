@@ -65,19 +65,36 @@ public sealed class UpdateInstallerTests
         // 5) 辅助脚本：等待 PID、交换、失败回滚、成功重启、写日志
         string script = File.ReadAllText(Path.Combine(staging, "apply_update.ps1"));
         Assert.Contains("$AppPid", script);
-        Assert.Contains("Get-Process -Id $AppPid", script);
+        Assert.Contains("Test-AppIdentity $AppPid $AppStartTimeUtcTicks", script);
+        Assert.Contains("$AppStartTimeUtcTicks", script);
         Assert.Contains("Copy-Tree $StagingAppDir $AppDir", script);
         Assert.Contains("Copy-Tree $BackupDir $AppDir", script, "脚本必须包含从备份回滚的分支");
         Assert.Contains("Start-Process -FilePath $AppExe", script);
         Assert.Contains("exit 1", script);
         Assert.Contains(box.AppDir, launched[0].Arguments);
         Assert.Contains(backup, launched[0].Arguments);
+        Assert.Contains("-UpdateToken", launched[0].Arguments);
+        Assert.Contains("-HealthMarker", launched[0].Arguments);
+        Assert.Contains("-PendingState", launched[0].Arguments);
+        Assert.Contains("-AppStartTimeUtcTicks", launched[0].Arguments);
+        Assert.Contains("-HealthTimeoutSeconds " + UpdateHealthHandshake.DefaultHealthTimeoutSeconds,
+            launched[0].Arguments);
+        Assert.True(File.Exists(installer.PendingStatePath), "必须写入待确认更新状态供新版本确认健康");
+        UpdatePendingState? pending = UpdateHealthHandshake.TryReadPendingState(installer.PendingStatePath);
+        Assert.NotNull(pending);
+        Assert.Equal("prepared", pending!.Phase);
+        Assert.Equal(installer.HealthRoot, Path.GetDirectoryName(pending.HealthMarker));
+        Assert.Equal(backup, pending.BackupDir);
+        Assert.Equal(payloadRoot, pending.StagingAppDir);
+        Assert.Contains(pending.Token, launched[0].Arguments);
+        Assert.Contains(pending.HealthMarker, launched[0].Arguments);
 
         // 6) 安装日志记录关键阶段
         Assert.True(File.Exists(installer.LogFilePath));
         string log = File.ReadAllText(installer.LogFilePath);
         Assert.Contains("install-start", log);
         Assert.Contains("helper-launched", log);
+        Assert.Contains(pending.Token, log);
     }
 
     [Test]
@@ -171,6 +188,7 @@ public sealed class UpdateInstallerTests
         Assert.True(!Directory.Exists(installer.BackupRoot) ||
                     Directory.GetDirectories(installer.BackupRoot).Length == 0,
             "启动失败时备份应清理（当前版本未改动，无需保留）");
+        Assert.False(File.Exists(installer.PendingStatePath), "辅助进程未启动时必须清理待确认状态，不能残留 pending 阻塞下次更新");
     }
 
     [Test]
@@ -181,6 +199,51 @@ public sealed class UpdateInstallerTests
         UpdateInstallResult result = await installer.InstallZipAsync(
             Path.Combine(box.Root, "does-not-exist.zip"), V("2.0.0"), () => { });
         Assert.Equal(UpdateInstallOutcome.Failed, result.Outcome);
+    }
+
+    [Test]
+    public async Task InstallZip_PendingRecoveryState_RefusesNewInstall_AndPreservesRecoveryBasis()
+    {
+        using Sandbox box = new();
+        byte[] zip = BuildInstallZip();
+        string zipPath = Path.Combine(box.Root, "package-with-pending.zip");
+        File.WriteAllBytes(zipPath, zip);
+        bool launched = false;
+        int shutdownCalls = 0;
+        var installer = new UpdateInstaller(box.AppDir, box.UpdatesDir, _ => launched = true);
+        string priorBackup = Path.Combine(installer.BackupRoot, "v2.0.0_prev_prior");
+        Directory.CreateDirectory(priorBackup);
+        File.WriteAllText(Path.Combine(priorBackup, "GasM.App.exe"), "PRIOR-RECOVERY-BASIS");
+        string token = Guid.NewGuid().ToString("N");
+        string marker = Path.Combine(installer.HealthRoot, token + ".json");
+        Directory.CreateDirectory(installer.HealthRoot);
+        File.WriteAllText(marker, "{\"status\":\"failed\",\"token\":\"" + token + "\"}");
+        UpdateHealthHandshake.WritePendingStateAtomic(installer.PendingStatePath, new UpdatePendingState
+        {
+            Token = token,
+            Phase = "rollback_failed",
+            AppDir = box.AppDir,
+            BackupDir = priorBackup,
+            StagingAppDir = Path.Combine(installer.StagingRoot, "prior"),
+            HealthMarker = marker,
+            PendingState = installer.PendingStatePath,
+        });
+
+        UpdateInstallResult result = await installer.InstallZipAsync(zipPath, V("3.0.0"), () => shutdownCalls++);
+
+        Assert.Equal(UpdateInstallOutcome.Failed, result.Outcome);
+        Assert.False(launched, "存在未完成恢复依据时不得启动新辅助进程覆盖现场");
+        Assert.Equal(0, shutdownCalls);
+        Assert.Equal("OLD-APP", File.ReadAllText(Path.Combine(box.AppDir, "GasM.App.exe")));
+        Assert.True(File.Exists(installer.PendingStatePath), "原有待恢复状态必须保留");
+        UpdatePendingState? state = UpdateHealthHandshake.TryReadPendingState(installer.PendingStatePath);
+        Assert.NotNull(state);
+        Assert.Equal("rollback_failed", state!.Phase);
+        Assert.Equal(token, state.Token);
+        Assert.True(File.Exists(Path.Combine(priorBackup, "GasM.App.exe")), "原有恢复备份必须保留");
+        Assert.True(File.Exists(marker), "原有诊断标记必须保留");
+        Assert.False(Directory.Exists(installer.StagingRoot) && Directory.GetDirectories(installer.StagingRoot).Length > 0,
+            "拒绝安装时不应产生新的 staging");
     }
 
     [Test]
@@ -249,14 +312,61 @@ public sealed class UpdateInstallerTests
     }
 
     [Test]
-    public void BuildApplyScript_ContainsWaitSwapRollbackRelaunch()
+    public void CleanupOldArtifacts_PendingUpdate_ProtectsBackupStagingAndHealthState()
+    {
+        using Sandbox box = new();
+        var installer = new UpdateInstaller(box.AppDir, box.UpdatesDir, _ => { });
+        string backup = Path.Combine(installer.BackupRoot, "v2.0.0_prev_pending");
+        string staging = Path.Combine(installer.StagingRoot, "pending");
+        Directory.CreateDirectory(Path.Combine(backup, "data"));
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(backup, "GasM.App.exe"), "RECOVERY-BASIS");
+        Directory.SetCreationTimeUtc(backup, DateTime.UtcNow.AddDays(-3));
+        Directory.SetCreationTimeUtc(staging, DateTime.UtcNow.AddDays(-3));
+        string token = Guid.NewGuid().ToString("N");
+        string marker = Path.Combine(installer.HealthRoot, token + ".json");
+        Directory.CreateDirectory(installer.HealthRoot);
+        File.WriteAllText(marker, "{\"status\":\"ready\",\"token\":\"" + token + "\"}");
+        UpdateHealthHandshake.WritePendingStateAtomic(installer.PendingStatePath, new UpdatePendingState
+        {
+            Token = token,
+            Phase = "rollback_failed",
+            AppDir = box.AppDir,
+            BackupDir = backup,
+            StagingAppDir = staging,
+            HealthMarker = marker,
+            PendingState = installer.PendingStatePath,
+        });
+
+        int removed = installer.CleanupOldArtifacts(retainBackups: 0);
+
+        Assert.Equal(0, removed, "存在待确认/回滚失败状态时不得清理任何更新产物");
+        Assert.True(Directory.Exists(backup), "恢复依据备份必须保留");
+        Assert.True(File.Exists(Path.Combine(backup, "GasM.App.exe")));
+        Assert.True(Directory.Exists(staging), "未完成的 staging 不应被清理");
+        Assert.True(File.Exists(installer.PendingStatePath), "待恢复状态必须保留");
+        Assert.True(File.Exists(marker), "诊断标记不得被清理");
+    }
+
+    [Test]
+    public void BuildApplyScript_ContainsWaitSwapHealthConfirmRollbackRelaunch()
     {
         string script = UpdateInstaller.BuildApplyScript();
         Assert.Contains("param(", script);
         Assert.Contains("$ErrorActionPreference = 'Stop'", script);
-        Assert.Contains("while ((Get-Date) -lt $deadline)", script, "必须等待应用进程退出");
+        Assert.Contains("while ((Get-Date) -lt $deadline)", script, "必须等待旧应用进程退出");
         Assert.Contains("still running after 120s", script);
+        Assert.Contains("Test-AppIdentity $AppPid $AppStartTimeUtcTicks", script, "旧进程需按 PID+启动时间识别");
+        Assert.Contains("duplicate helper rejected", script, "重复辅助进程必须被拒绝");
+        Assert.Contains("awaiting health marker", script);
+        Assert.Contains("Get-HealthMarkerState", script);
+        Assert.Contains("health confirmed", script, "只有收到绑定令牌的 ready 标记才可成功");
+        Assert.Contains("health timeout", script, "超时未确认必须失败");
+        Assert.Contains("terminating abnormal new app", script, "失败时需安全终止异常新进程");
         Assert.Contains("rolling back from backup", script);
+        Assert.Contains("rollback failed", script);
+        Assert.Contains("backup preserved at", script, "回滚失败必须保留备份并明确记录");
+        Assert.Contains("old version relaunch issued", script);
         Assert.Contains("Start-Process -FilePath $AppExe", script);
         Assert.Contains("exit 0", script);
     }
@@ -285,19 +395,23 @@ public sealed class UpdateInstallerTests
         UpdateInstaller.CopyDirectoryTree(appDir, backup, skipDirectoryNames: new[] { "updates" });
 
         string scriptPath = WriteApplyScript(box);
-        // relaunch 目标改用预扫描的 System32 系统文件（hostname.exe，实测 82ms）：
-        // 用户可写目录（appDir/temp）中的 exe 副本会触发杀软实时扫描+云查询，本机（TLS 异常）下阻塞 4 秒至 3 分钟以上，极不稳定。
-        // 被测的交换/清理/exit-0 逻辑与 relaunch 目标无关，用可信系统文件消除环境性延迟。
-        string trustedExe = Path.Combine(Environment.SystemDirectory, "hostname.exe");
+        // 新版本用可信的 Windows PowerShell 进程模拟：收到辅助进程令牌参数后写 ready 标记；
+        // 避免从用户可写目录执行刚复制的 EXE 触发杀软云查询导致环境性延迟。
+        (string token, string markerPath, string pendingPath, string fakeNewApp) = PrepareHealthContext(box, readyApp: true);
+        string trustedExe = PowerShellExe;
+        string newAppArgs = "-NoProfile -ExecutionPolicy Bypass -File " + Q(fakeNewApp);
         int exitCode = RunApplyScript(scriptPath, appDir, staging, backup,
-            GetDeadPid(), trustedExe, Path.Combine(box.Root, "install.log"));
+            GetDeadPid(), trustedExe, Path.Combine(box.Root, "install.log"),
+            token, markerPath, pendingPath, healthTimeoutSeconds: 5, appArguments: newAppArgs);
 
-        Assert.Equal(0, exitCode, "交换+重启成功应返回 0");
+        Assert.Equal(0, exitCode, "交换+真实 ready 健康确认成功应返回 0");
         Assert.False(File.Exists(Path.Combine(appDir, "leftover-old.txt")), "旧版本遗留文件必须被清理");
         Assert.False(Directory.Exists(Path.Combine(appDir, "oldsub")), "旧版本遗留空目录必须被清理");
         Assert.Equal("NEW-CORE", File.ReadAllText(Path.Combine(appDir, "GasM.Core.dll")));
         Assert.Equal("NEW-CONFIG", File.ReadAllText(Path.Combine(appDir, "data", "config.txt")));
         Assert.True(File.Exists(Path.Combine(appDir, "updates", "marker.txt")), "updates 工作目录绝不可被误删");
+        Assert.False(File.Exists(pendingPath), "健康确认成功后清理待确认状态");
+        Assert.False(File.Exists(markerPath), "健康确认成功后清理本次标记");
     }
 
     [Test]
@@ -318,16 +432,20 @@ public sealed class UpdateInstallerTests
         UpdateInstaller.CopyDirectoryTree(appDir, backup, skipDirectoryNames: new[] { "updates" });
 
         string scriptPath = WriteApplyScript(box);
+        (string token, string markerPath, string pendingPath, _) = PrepareHealthContext(box, readyApp: false);
         using (FileStream lockStream = new(lockedFile, FileMode.Open, FileAccess.Read, FileShare.None))
         {
             int exitCode = RunApplyScript(scriptPath, appDir, staging, backup,
-                GetDeadPid(), Path.Combine(appDir, "GasM.App.exe"), Path.Combine(box.Root, "install.log"));
+                GetDeadPid(), Path.Combine(appDir, "GasM.App.exe"), Path.Combine(box.Root, "install.log"),
+                token, markerPath, pendingPath);
 
             Assert.Equal(1, exitCode, "交换失败应返回 1");
             // 回滚必须恢复旧版本，并清除新版本新增的文件（不能新旧混杂）
             Assert.Equal("OLD-APP", File.ReadAllText(Path.Combine(appDir, "GasM.App.exe")), "回滚必须恢复旧版本主程序");
             Assert.Equal("OLD-CORE", File.ReadAllText(Path.Combine(appDir, "GasM.Core.dll")), "回滚必须清除新版本新增文件");
             Assert.False(File.Exists(Path.Combine(appDir, "zzz-locked.dll")), "复制失败的新文件不得残留");
+            Assert.Contains("swap failed", File.ReadAllText(Path.Combine(box.Root, "install.log")));
+            Assert.True(File.Exists(Path.Combine(backup, "GasM.App.exe")), "已有安装回滚路径同样保留备份");
         }
     }
 
@@ -348,13 +466,15 @@ public sealed class UpdateInstallerTests
         UpdateInstaller.CopyDirectoryTree(appDir, backup, skipDirectoryNames: new[] { "updates" });
 
         string scriptPath = WriteApplyScript(box);
+        (string token, string markerPath, string pendingPath, _) = PrepareHealthContext(box, readyApp: false);
         // 用「不存在的目标文件」触发 relaunch 失败：Start-Process 必抛异常（系统找不到指定的文件），进入回滚分支。
         // 回滚逻辑是异常驱动的，任何启动失败（文件缺失/无效 PE/拒绝访问）都走同一分支。
         // 刻意不用「无效 PE」触发：本机启动无效 exe 会触发杀毒实时扫描，云查询在网络/TLS 异常时阻塞数分钟，
         // 导致测试不可接受地缓慢且不稳定（实测 352 秒；不存在的文件则 55ms 即失败）。
         string missingExe = Path.Combine(appDir, "missing-target.exe");
         int exitCode = RunApplyScript(scriptPath, appDir, staging, backup,
-            GetDeadPid(), missingExe, Path.Combine(box.Root, "install.log"));
+            GetDeadPid(), missingExe, Path.Combine(box.Root, "install.log"),
+            token, markerPath, pendingPath, healthTimeoutSeconds: 5);
 
         Assert.Equal(1, exitCode, "重启失败应返回 1");
         // 关键：不能只记录日志退出——必须已回滚到旧版本并清除新版本新增文件
@@ -362,8 +482,9 @@ public sealed class UpdateInstallerTests
         Assert.Equal("OLD-CORE", File.ReadAllText(Path.Combine(appDir, "GasM.Core.dll")), "回滚必须清除新版本新增文件");
         Assert.Equal("OLD-CONFIG", File.ReadAllText(Path.Combine(appDir, "data", "config.txt")), "回滚必须清除新版本新增文件");
         string log = File.ReadAllText(Path.Combine(box.Root, "install.log"));
-        Assert.Contains("relaunch failed", log, "日志必须记录重启失败");
+        Assert.Contains("new version launch failed", log, "日志必须记录新版本启动失败");
         Assert.Contains("rolling back from backup", log, "日志必须记录已执行回滚");
+        Assert.Contains("old version relaunch failed", log, "旧版本也缺失时应明确记录旧版本重启失败且保留备份");
     }
 
     [Test]
@@ -386,12 +507,13 @@ public sealed class UpdateInstallerTests
         UpdateInstaller.CopyDirectoryTree(appDir, backup, skipDirectoryNames: new[] { "updates" });
 
         string scriptPath = WriteApplyScript(box);
-        // relaunch 用预扫描的 System32 原件（hostname.exe），避免用户目录 exe 副本的杀软扫描延迟（详见 SwapSuccess 测试）；确保交换+重启成功（exit 0）
-        string trustedExe = Path.Combine(Environment.SystemDirectory, "hostname.exe");
+        (string token, string markerPath, string pendingPath, string fakeNewApp) = PrepareHealthContext(box, readyApp: true);
+        string newAppArgs = "-NoProfile -ExecutionPolicy Bypass -File " + Q(fakeNewApp);
         int exitCode = RunApplyScript(scriptPath, appDir, staging, backup,
-            GetDeadPid(), trustedExe, Path.Combine(box.Root, "install.log"));
+            GetDeadPid(), PowerShellExe, Path.Combine(box.Root, "install.log"),
+            token, markerPath, pendingPath, healthTimeoutSeconds: 5, appArguments: newAppArgs);
 
-        Assert.Equal(0, exitCode, "交换+重启成功应返回 0");
+        Assert.Equal(0, exitCode, "真实健康确认成功后应返回 0");
         Assert.True(Directory.Exists(updates), "空 updates 工作目录绝不可被清理删除（Remove-EmptyDirs 必须跳过 updates 目录本身）");
     }
 
@@ -424,10 +546,47 @@ public sealed class UpdateInstallerTests
         return scriptPath;
     }
 
+    private static readonly string PowerShellExe =
+        Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+
+    /// <summary>为真实辅助进程准备本次令牌/marker/pending；readyApp=true 时生成收到参数后写 ready 的新版本进程替身。</summary>
+    private static (string Token, string MarkerPath, string PendingPath, string FakeNewApp) PrepareHealthContext(
+        Sandbox box, bool readyApp)
+    {
+        string token = Guid.NewGuid().ToString("N");
+        string markerPath = Path.Combine(box.Root, "health", token + ".json");
+        string pendingPath = Path.Combine(box.Root, "pending-update.json");
+        string fakeNewApp = Path.Combine(box.Root, "fake_new_app.ps1");
+        if (readyApp)
+        {
+            string script = """
+                $raw = @($args)
+                $ready = $null
+                for ($i = 0; $i -lt $raw.Count; $i++) {
+                    if ($raw[$i] -eq '--update-health-ready' -and ($i + 1) -lt $raw.Count) { $ready = $raw[$i + 1]; $i++ }
+                }
+                if (-not $ready) { exit 91 }
+                $proc = Get-Process -Id $PID
+                $dir = Split-Path -Parent $ready
+                if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+                $marker = [ordered]@{ status = 'ready'; token = '__TOKEN__'; pid = $PID; processStartTimeUtcTicks = $proc.StartTime.ToUniversalTime().Ticks }
+                [IO.File]::WriteAllText($ready, ($marker | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+                exit 0
+                """;
+            File.WriteAllText(fakeNewApp, script.Replace("__TOKEN__", token), new UTF8Encoding(true));
+        }
+        return (token, markerPath, pendingPath, fakeNewApp);
+    }
+
     /// <summary>用 powershell.exe 实际运行辅助脚本并返回退出码（真实文件操作，非脚本文本断言）。</summary>
     private static int RunApplyScript(string scriptPath, string appDir, string stagingAppDir,
-        string backupDir, int appPid, string appExe, string logFile)
+        string backupDir, int appPid, string appExe, string logFile,
+        string? token = null, string? markerPath = null, string? pendingPath = null,
+        int healthTimeoutSeconds = 4, string? appArguments = null, string? rollbackAppArguments = null)
     {
+        token ??= Guid.NewGuid().ToString("N");
+        markerPath ??= Path.Combine(Path.GetDirectoryName(logFile)!, "health", token + ".json");
+        pendingPath ??= Path.Combine(Path.GetDirectoryName(logFile)!, "pending-update.json");
         string args = "-NoProfile -ExecutionPolicy Bypass -File " + Q(scriptPath) +
             " -AppDir " + Q(appDir) +
             " -StagingAppDir " + Q(stagingAppDir) +
@@ -435,7 +594,13 @@ public sealed class UpdateInstallerTests
             " -AppPid " + appPid.ToString(System.Globalization.CultureInfo.InvariantCulture) +
             " -AppExe " + Q(appExe) +
             " -LogFile " + Q(logFile) +
-            " -SkipDirName updates";
+            " -SkipDirName updates" +
+            " -UpdateToken " + Q(token) +
+            " -HealthMarker " + Q(markerPath) +
+            " -PendingState " + Q(pendingPath) +
+            " -HealthTimeoutSeconds " + healthTimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!string.IsNullOrEmpty(appArguments)) args += " -AppArguments " + Q(appArguments);
+        if (!string.IsNullOrEmpty(rollbackAppArguments)) args += " -RollbackAppArguments " + Q(rollbackAppArguments);
         var psi = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -446,13 +611,21 @@ public sealed class UpdateInstallerTests
             RedirectStandardError = true,
         };
         using Process p = Process.Start(psi)!;
-        p.StandardOutput.ReadToEnd();
-        p.StandardError.ReadToEnd();
-        p.WaitForExit();
+        Task<string> stdout = p.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(20000))
+        {
+            try { p.Kill(); } catch { }
+            throw new AssertionException("真实辅助进程 20 秒内未退出");
+        }
+        _ = stdout.Result;
+        string err = stderr.Result;
+        if (!string.IsNullOrWhiteSpace(err))
+            throw new AssertionException("辅助进程输出错误: " + err);
         return p.ExitCode;
     }
 
-    private static string Q(string value) => "\"" + value + "\"";
+    private static string Q(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
 
     /// <summary>取一个已退出进程的 PID：脚本等待循环会立即判定该进程不在运行（hostname.exe 运行即退出）。</summary>
     private static int GetDeadPid()

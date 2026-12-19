@@ -431,6 +431,7 @@ internal static class L10nZhCn
         ["Msg_Update_HelperLaunchFailed"] = "启动更新辅助进程失败，安装已中止（当前版本未改动）: {0}",
         ["Msg_Update_InstallScheduled"] = "更新包已通过校验，当前版本已备份；应用退出后由辅助进程完成安装并自动重启（失败将自动回滚）",
         ["Msg_Update_InstallException"] = "安装异常: {0}",
+        ["Msg_Update_PendingRecoveryExists"] = "检测到尚未确认健康或待恢复的更新，已拒绝覆盖恢复依据: {0}",
         ["Msg_Update_Handoff"] = "{0} 已下载并通过完整性校验。请手动运行该安装程序完成更新（应用不会自动接管未知安装器）",
 
         // 引擎宿主 / 开机启动（异常消息会进入对话框或仓库错误行）

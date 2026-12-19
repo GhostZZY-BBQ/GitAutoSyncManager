@@ -425,6 +425,7 @@ internal static class L10nEn
         ["Msg_Update_HelperLaunchFailed"] = "Failed to start the update helper process; installation aborted (current version unchanged): {0}",
         ["Msg_Update_InstallScheduled"] = "The update package passed verification and the current version was backed up. After the app exits, a helper process completes the installation and restarts the app automatically (failure triggers automatic rollback).",
         ["Msg_Update_InstallException"] = "Installation error: {0}",
+        ["Msg_Update_PendingRecoveryExists"] = "An update is still awaiting health confirmation or recovery; refusing to overwrite the recovery basis: {0}",
         ["Msg_Update_Handoff"] = "{0} has been downloaded and passed integrity verification. Please run the installer manually to finish updating (the app does not run unknown installers automatically).",
 
         ["Msg_Host_RepoPathNotExist"] = "Repository path does not exist: {0}",
