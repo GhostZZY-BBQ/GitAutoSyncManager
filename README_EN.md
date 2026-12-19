@@ -169,4 +169,4 @@ GasM focuses on making common multi-repository management, scheduled scanning, c
 
 ## License
 
-Please refer to the license file actually included in the repository root for the current licensing terms.
+This repository does not currently include a LICENSE file. Do not assume that the code may be freely redistributed until a license is explicitly provided.
