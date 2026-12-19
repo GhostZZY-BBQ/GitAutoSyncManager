@@ -69,4 +69,4 @@ credentials/
 # Test materials unified under F:\test\GitAutoSyncManager (2026-12-19).
 # Diagnostic evidence and test-only tools must never be tracked here again.
 .uipitest-evidence/
-tools/
+tools/MutexProbe/
