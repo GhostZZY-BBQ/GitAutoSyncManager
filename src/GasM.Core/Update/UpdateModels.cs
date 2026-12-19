@@ -9,6 +9,8 @@ namespace GasM.Core.Update;
 /// <param name="Prerelease">是否预发布。</param>
 /// <param name="HtmlUrl">发布页面链接。</param>
 /// <param name="DownloadAssetUrl">首选下载资源链接（优先可执行安装资源）。</param>
+/// <param name="DownloadAssetName">首选下载资源文件名（用于包类型判定与本地命名；可能为 null）。</param>
+/// <param name="DownloadAssetSizeBytes">首选下载资源声明大小（字节；-1 表示发布元数据未提供）。</param>
 public sealed record UpdateReleaseInfo(
     UpdateVersion Version,
     string TagName,
@@ -17,7 +19,9 @@ public sealed record UpdateReleaseInfo(
     DateTimeOffset? PublishedAt,
     bool Prerelease,
     string? HtmlUrl,
-    string? DownloadAssetUrl);
+    string? DownloadAssetUrl,
+    string? DownloadAssetName = null,
+    long DownloadAssetSizeBytes = -1);
 
 /// <summary>更新检查结果分类（任何失败都被归类返回，检查器绝不向调用方抛异常）。</summary>
 public enum UpdateCheckOutcome

@@ -67,6 +67,13 @@ public partial class MainWindow : Window
     private UpdateVersion _currentVersion;
     private string _currentVersionText = "v1.0.0";
 
+    // ---------- 设置页：更新流程（检查→下载→校验→安装）与自动检查调度 ----------
+    private UpdateManager? _updateManager;
+    private DispatcherTimer? _updateAutoTimer;
+    private UpdateReleaseInfo? _pendingRelease;
+    private string? _downloadedFilePath;
+    private bool _installIsHandoff; // true：下载的是 EXE/MSI，"安装"按钮移交用户运行安装程序
+
     /// <summary>托盘"退出"时置 true，关窗才真正退出（默认关窗藏入托盘）。</summary>
     public bool AllowClose { get; set; }
 
@@ -121,6 +128,25 @@ public partial class MainWindow : Window
         RefreshAheadCounts();
         RefreshUploadCard();
 
+        // 更新流程：管理器 + 自动检查调度（10 分钟轮询到期判定；间隔未到不发请求，避免每次启动重复请求更新源）
+        string appDir = Path.GetDirectoryName(Environment.ProcessPath ?? "") ?? AppPaths.GetBaseDirectory();
+        _updateManager = new UpdateManager(_host.Settings, UpdateRepoOwner, UpdateRepoName, appDir,
+            updatesDirectory: AppPaths.GetUpdateDirectory(),
+            timeout: UpdateCheckTimeout,
+            requestShutdown: RequestShutdownForUpdate);
+        RefreshUpdateSettingsUi();
+        _updateAutoTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMinutes(10),
+        };
+        _updateAutoTimer.Tick += async (_, _) =>
+        {
+            try { await RunAutoCheckAsync(); }
+            catch (Exception ex) { LogWarn("自动检查更新失败", ex); }
+        };
+        _updateAutoTimer.Start();
+        _ = RunStartupAutoCheckAsync(); // 启动即评估一次是否到期（尊重间隔）
+
         // 工作台定时状态/下次运行文本随时间更新（仅当工作台可见时轻量刷新）
         _dashboardTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -138,6 +164,7 @@ public partial class MainWindow : Window
     {
         StopLogAutoRefresh();
         try { _dashboardTimer?.Stop(); } catch { }
+        try { _updateAutoTimer?.Stop(); } catch { }
         base.OnClosed(e);
     }
 
@@ -895,19 +922,27 @@ public partial class MainWindow : Window
         return string.Join(Environment.NewLine, lines);
     }
 
-    // ---------- 设置页：检查更新 ----------
+    // ---------- 设置页：检查更新与更新流程 ----------
 
     private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {
+        if (_updateManager is not { } manager) return;
         SetUpdateButton.IsEnabled = false;
         SetViewReleaseButton.Visibility = Visibility.Collapsed;
-        SetDownloadButton.Visibility = Visibility.Collapsed;
+        UpdateDownloadButton.Visibility = Visibility.Collapsed;
+        UpdateInstallButton.Visibility = Visibility.Collapsed;
+        UpdateProgressBar.Visibility = Visibility.Collapsed;
+        UpdateDownloadStatusText.Visibility = Visibility.Collapsed;
+        UpdateReleaseInfoText.Visibility = Visibility.Collapsed;
+        UpdateReleaseNotesText.Visibility = Visibility.Collapsed;
+        _pendingRelease = null;
+        _downloadedFilePath = null;
+        _installIsHandoff = false;
         SetUpdateResultText.Text = "正在检查更新…";
         try
         {
-            using var checker = new GitHubUpdateChecker(UpdateRepoOwner, UpdateRepoName, timeout: UpdateCheckTimeout);
-            UpdateCheckResult result = await checker.CheckLatestAsync();
-            _logger.Log("INFO", "检查更新完成", new
+            UpdateCheckResult result = await manager.CheckAsync(isAuto: false);
+            _logger.Log("INFO", "手动检查更新完成", new
             {
                 outcome = result.Outcome.ToString(),
                 latestTag = result.Release?.TagName,
@@ -928,6 +963,8 @@ public partial class MainWindow : Window
 
     private void RenderUpdateResult(UpdateCheckResult result)
     {
+        UpdateReleaseInfoText.Visibility = Visibility.Collapsed;
+        UpdateReleaseNotesText.Visibility = Visibility.Collapsed;
         switch (result.Outcome)
         {
             case UpdateCheckOutcome.Success when result.Release is { } release:
@@ -940,6 +977,17 @@ public partial class MainWindow : Window
                     SetUpdateResultText.Text =
                         $"发现新版本 {latest}（当前 {_currentVersionText}）{published}。" +
                         (release.Prerelease ? "（预发布版本）" : "");
+                    _pendingRelease = release;
+                    UpdateReleaseInfoText.Text =
+                        $"最新版本 {latest}（当前 {_currentVersionText}）· " +
+                        (release.PublishedAt is { } pt ? $"发布于 {pt.ToLocalTime():yyyy-MM-dd HH:mm}" : "发布日期未知") +
+                        (release.Prerelease ? " · 预发布版本" : "");
+                    UpdateReleaseInfoText.Visibility = Visibility.Visible;
+                    if (!string.IsNullOrWhiteSpace(release.Body))
+                    {
+                        UpdateReleaseNotesText.Text = "Release 说明：\n" + release.Body.Trim();
+                        UpdateReleaseNotesText.Visibility = Visibility.Visible;
+                    }
                     if (!string.IsNullOrWhiteSpace(release.HtmlUrl))
                     {
                         SetViewReleaseButton.Tag = release.HtmlUrl;
@@ -947,13 +995,14 @@ public partial class MainWindow : Window
                     }
                     if (!string.IsNullOrWhiteSpace(release.DownloadAssetUrl))
                     {
-                        SetDownloadButton.Tag = release.DownloadAssetUrl;
-                        SetDownloadButton.Visibility = Visibility.Visible;
+                        UpdateDownloadButton.Visibility = Visibility.Visible;
                     }
                 }
                 else
                 {
                     SetUpdateResultText.Text = $"已是最新版本（最新发布 {latest}）{published}";
+                    UpdateReleaseInfoText.Text = $"最新发布 {latest}{published}";
+                    UpdateReleaseInfoText.Visibility = Visibility.Visible;
                 }
                 break;
             case UpdateCheckOutcome.NotFound:
@@ -977,6 +1026,272 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) { LogWarn("打开链接失败", ex); }
     }
+
+    // ---------- 设置页：自动检查（开关/间隔即时持久化；到期才发请求） ----------
+
+    private void RefreshUpdateSettingsUi()
+    {
+        if (_updateManager is not { } manager) return;
+        try
+        {
+            UpdateSettings s = manager.ReadSettings();
+            UpdateAutoCheck.IsChecked = s.AutoCheckEnabled;
+            SelectUpdateIntervalItem(UpdateSettings.ClampIntervalHours(s.IntervalHours));
+            UpdateLastCheckText.Text = s.LastCheckUtc is { } last
+                ? $"上次自动检查：{last.ToLocalTime():yyyy-MM-dd HH:mm} · 间隔 {UpdateSettings.ClampIntervalHours(s.IntervalHours)} 小时"
+                : "上次自动检查：—";
+        }
+        catch (Exception ex) { LogWarn("读取更新设置失败", ex); }
+    }
+
+    private void SelectUpdateIntervalItem(int hours)
+    {
+        foreach (object item in UpdateIntervalBox.Items)
+        {
+            if (item is ComboBoxItem { Tag: string tag } && int.TryParse(tag, out int h) && h == hours)
+            {
+                UpdateIntervalBox.SelectedItem = item;
+                return;
+            }
+        }
+        UpdateIntervalBox.SelectedIndex = 2; // 默认 24 小时
+    }
+
+    private int CurrentIntervalHours()
+    {
+        if (UpdateIntervalBox.SelectedItem is ComboBoxItem { Tag: string tag } && int.TryParse(tag, out int h))
+            return UpdateSettings.ClampIntervalHours(h);
+        return UpdateSettings.DefaultIntervalHours;
+    }
+
+    private void OnUpdateAutoCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_isReady) return;
+        bool enabled = UpdateAutoCheck.IsChecked == true;
+        int hours = CurrentIntervalHours();
+        UpdateSettings.Save(_host.Settings, enabled, hours);
+        _logger.Log("INFO", "更新自动检查设置变更", new { enabled, intervalHours = hours });
+        RefreshUpdateLastCheckText();
+        if (enabled) _ = RunAutoCheckAsync(); // 开启后立即评估是否到期
+    }
+
+    private void OnUpdateIntervalChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (!_isReady) return;
+        bool enabled = UpdateAutoCheck.IsChecked == true;
+        int hours = CurrentIntervalHours();
+        UpdateSettings.Save(_host.Settings, enabled, hours);
+        _logger.Log("INFO", "更新自动检查设置变更", new { enabled, intervalHours = hours });
+    }
+
+    private async Task RunStartupAutoCheckAsync()
+    {
+        try { await RunAutoCheckAsync(); }
+        catch (Exception ex) { LogWarn("自动检查更新失败", ex); }
+    }
+
+    /// <summary>到期才执行自动检查（未启用或间隔未到返回 null，不发请求）。</summary>
+    private async Task RunAutoCheckAsync()
+    {
+        if (_updateManager is not { } manager) return;
+        UpdateCheckResult? result = await manager.RunAutoCheckIfDueAsync();
+        if (result is null) return;
+        _logger.Log("INFO", "自动检查更新完成", new
+        {
+            outcome = result.Outcome.ToString(),
+            latestTag = result.Release?.TagName,
+            detail = result.ErrorDetail,
+        });
+        RenderUpdateResult(result);
+        RefreshUpdateLastCheckText();
+    }
+
+    private void RefreshUpdateLastCheckText()
+    {
+        if (_updateManager is not { } manager) return;
+        try
+        {
+            UpdateSettings s = manager.ReadSettings();
+            UpdateLastCheckText.Text = s.LastCheckUtc is { } last
+                ? $"上次自动检查：{last.ToLocalTime():yyyy-MM-dd HH:mm} · 间隔 {UpdateSettings.ClampIntervalHours(s.IntervalHours)} 小时"
+                : "上次自动检查：—";
+        }
+        catch { }
+    }
+
+    /// <summary>安装成功后请求应用退出（封送到 UI 线程；辅助进程接管文件交换与重启）。</summary>
+    private void RequestShutdownForUpdate()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                AllowClose = true;
+                Close();
+            }
+            catch { /* 应用正在退出 */ }
+        }));
+    }
+
+    // ---------- 设置页：下载（真实进度/速度/失败原因）与安装 ----------
+
+    private async void OnDownloadUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (_updateManager is not { } manager || _pendingRelease is not { } release) return;
+        SetUpdateButton.IsEnabled = false;
+        UpdateDownloadButton.IsEnabled = false;
+        UpdateInstallButton.Visibility = Visibility.Collapsed;
+        _installIsHandoff = false;
+        _downloadedFilePath = null;
+        UpdateProgressBar.Visibility = Visibility.Visible;
+        UpdateProgressBar.Value = 0;
+        UpdateDownloadStatusText.Visibility = Visibility.Visible;
+        UpdateDownloadStatusText.Text = "正在准备下载…";
+        try
+        {
+            var progress = new Progress<UpdateDownloadProgress>(p =>
+            {
+                UpdateDownloadStatusText.Text = FormatDownloadProgress(p);
+                if (p.TotalBytes is > 0)
+                    UpdateProgressBar.Value = Math.Clamp(p.ReceivedBytes * 100.0 / p.TotalBytes.Value, 0, 100);
+            });
+            UpdateDownloadResult result = await manager.DownloadAndVerifyAsync(release, progress);
+            _logger.Log("INFO", "更新包下载完成", new
+            {
+                outcome = result.Outcome.ToString(),
+                bytes = result.BytesReceived,
+                detail = result.ErrorDetail,
+            });
+            switch (result.Outcome)
+            {
+                case UpdateDownloadOutcome.Success when result.FilePath is { } path:
+                    _downloadedFilePath = path;
+                    UpdateProgressBar.Value = 100;
+                    if (IsZipAsset(release))
+                    {
+                        UpdateDownloadStatusText.Text =
+                            "下载完成，完整性校验通过（大小 / SHA256 / ZIP 结构）。点击「安装并重启」开始安装：" +
+                            "当前版本将自动备份，安装失败自动回滚，完成后自动重启。";
+                        _installIsHandoff = false;
+                        UpdateInstallButton.Content = "安装并重启";
+                        UpdateInstallButton.Visibility = Visibility.Visible;
+                    }
+                    else
+                    {
+                        UpdateDownloadStatusText.Text = "下载完成，完整性校验通过。请手动运行安装程序完成更新。";
+                        _installIsHandoff = true;
+                        UpdateInstallButton.Content = "运行安装程序";
+                        UpdateInstallButton.Visibility = Visibility.Visible;
+                    }
+                    break;
+                case UpdateDownloadOutcome.Success:
+                    UpdateDownloadStatusText.Text = "下载完成但文件路径缺失，请重试。";
+                    break;
+                default:
+                    UpdateProgressBar.Value = 0;
+                    UpdateDownloadStatusText.Text =
+                        $"下载失败（{DescribeDownloadOutcome(result.Outcome)}）：" + result.ErrorDetail;
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Log("ERROR", "更新包下载失败", new { error = ex.Message });
+            UpdateDownloadStatusText.Text = "下载异常：" + ex.Message;
+        }
+        finally
+        {
+            SetUpdateButton.IsEnabled = true;
+            UpdateDownloadButton.IsEnabled = true;
+        }
+    }
+
+    private async void OnInstallUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (_updateManager is not { } manager || _pendingRelease is not { } release || _downloadedFilePath is not { } path) return;
+        UpdateInstallButton.IsEnabled = false;
+        try
+        {
+            if (_installIsHandoff)
+            {
+                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+                UpdateDownloadStatusText.Text = "已启动安装程序，请按安装程序提示完成更新。";
+                _logger.Log("INFO", "更新安装程序已移交用户运行", new { file = path });
+                return;
+            }
+
+            UpdateDownloadStatusText.Text = "正在安装…（备份当前版本后，应用退出并由辅助进程完成交换与重启）";
+            var download = new UpdateDownloadResult(UpdateDownloadOutcome.Success, path, 0, null);
+            UpdateInstallResult result = await manager.InstallAsync(release, download);
+            _logger.Log("INFO", "更新安装已发起", new
+            {
+                outcome = result.Outcome.ToString(),
+                message = result.Message,
+                backup = result.BackupPath,
+            });
+            UpdateDownloadStatusText.Text = result.Message ?? "安装请求已提交";
+            if (result.Outcome == UpdateInstallOutcome.Failed)
+            {
+                UpdateInstallButton.IsEnabled = true;
+                UpdateDownloadButton.IsEnabled = true;
+                SetUpdateButton.IsEnabled = true;
+            }
+            // RestartScheduled：requestShutdown 已触发，应用即将退出，无需恢复按钮
+        }
+        catch (Exception ex)
+        {
+            _logger.Log("ERROR", "更新安装失败", new { error = ex.Message });
+            UpdateDownloadStatusText.Text = "安装失败：" + ex.Message;
+            UpdateInstallButton.IsEnabled = true;
+            UpdateDownloadButton.IsEnabled = true;
+            SetUpdateButton.IsEnabled = true;
+        }
+    }
+
+    private static bool IsZipAsset(UpdateReleaseInfo release)
+    {
+        string? name = release.DownloadAssetName;
+        if (string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(release.DownloadAssetUrl))
+        {
+            try { name = Path.GetFileName(new Uri(release.DownloadAssetUrl).AbsolutePath); }
+            catch { /* 非法 URL：按非 ZIP 处理 */ }
+        }
+        return (name ?? "").Trim().EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string DescribeDownloadOutcome(UpdateDownloadOutcome outcome) => outcome switch
+    {
+        UpdateDownloadOutcome.NetworkError => "网络异常",
+        UpdateDownloadOutcome.DiskError => "磁盘写入错误",
+        UpdateDownloadOutcome.SizeMismatch => "大小不符",
+        UpdateDownloadOutcome.VerificationFailed => "完整性校验失败",
+        _ => outcome.ToString(),
+    };
+
+    private static string FormatDownloadProgress(UpdateDownloadProgress p)
+    {
+        string received = FormatBytes(p.ReceivedBytes);
+        string speed = FormatBytes((long)Math.Max(0, p.BytesPerSecond)) + "/s";
+        if (p.TotalBytes is > 0)
+        {
+            double pct = Math.Clamp(p.ReceivedBytes * 100.0 / p.TotalBytes.Value, 0, 100);
+            string eta = p.Eta is { } t ? $" · 剩余 {FormatSpan(t)}" : "";
+            return $"{pct:F1}% · {received} / {FormatBytes(p.TotalBytes.Value)} · {speed}{eta}";
+        }
+        return $"已接收 {received} · {speed}";
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes >= 1024 * 1024) return $"{bytes / (1024.0 * 1024.0):F1} MB";
+        if (bytes >= 1024) return $"{bytes / 1024.0:F1} KB";
+        return $"{bytes} B";
+    }
+
+    private static string FormatSpan(TimeSpan t) =>
+        t.TotalHours >= 1 ? $"{(int)t.TotalHours} 小时 {t.Minutes} 分"
+        : t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} 分 {t.Seconds} 秒"
+        : $"{Math.Max(1, t.Seconds)} 秒";
 
     private static string FormatVersion(UpdateVersion v) =>
         v.Prerelease is string pre ? $"v{v.Major}.{v.Minor}.{v.Patch}-{pre}" : $"v{v.Major}.{v.Minor}.{v.Patch}";

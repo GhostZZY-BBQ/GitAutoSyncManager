@@ -12,22 +12,28 @@ namespace GasM.Core.Update;
 /// </summary>
 public sealed class GitHubUpdateChecker : IDisposable
 {
+    /// <summary>GitHub API 默认基地址。</summary>
+    public const string DefaultApiBase = "https://api.github.com";
+
     private readonly string _owner;
     private readonly string _repo;
     private readonly HttpClient _http;
     private readonly TimeSpan _timeout;
+    private readonly string _apiBase;
 
     /// <param name="owner">仓库属主（如 GhostZZY-BBQ）。</param>
     /// <param name="repo">仓库名（如 GitAutoSyncManager）。</param>
     /// <param name="handler">传输层处理器（测试注入替身；null 使用默认处理器）。</param>
     /// <param name="timeout">单次请求超时；默认 15 秒。</param>
-    public GitHubUpdateChecker(string owner, string repo, HttpMessageHandler? handler = null, TimeSpan? timeout = null)
+    /// <param name="apiBase">更新 API 基地址；null/空使用 https://api.github.com（本地源测试可注入）。</param>
+    public GitHubUpdateChecker(string owner, string repo, HttpMessageHandler? handler = null, TimeSpan? timeout = null, string? apiBase = null)
     {
         if (string.IsNullOrWhiteSpace(owner)) throw new ArgumentException("仓库属主不能为空", nameof(owner));
         if (string.IsNullOrWhiteSpace(repo)) throw new ArgumentException("仓库名不能为空", nameof(repo));
         _owner = owner.Trim();
         _repo = repo.Trim();
         _timeout = timeout ?? TimeSpan.FromSeconds(15);
+        _apiBase = string.IsNullOrWhiteSpace(apiBase) ? DefaultApiBase : apiBase.Trim().TrimEnd('/');
         _http = handler != null ? new HttpClient(handler) : new HttpClient();
         _http.Timeout = _timeout;
         // GitHub API 要求 User-Agent；Accept 锁定 releases API 媒体类型
@@ -39,7 +45,7 @@ public sealed class GitHubUpdateChecker : IDisposable
     public async Task<UpdateCheckResult> CheckLatestAsync(CancellationToken ct = default)
     {
         DateTimeOffset checkedAt = DateTimeOffset.UtcNow;
-        string url = $"https://api.github.com/repos/{Uri.EscapeDataString(_owner)}/{Uri.EscapeDataString(_repo)}/releases/latest";
+        string url = $"{_apiBase}/repos/{Uri.EscapeDataString(_owner)}/{Uri.EscapeDataString(_repo)}/releases/latest";
         try
         {
             using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct);
@@ -127,6 +133,8 @@ internal static class UpdateReleaseParser
                 published = parsed;
 
             string? asset = null;
+            string? assetName = null;
+            long assetSize = -1;
             if (root.TryGetProperty("assets", out JsonElement assets) && assets.ValueKind == JsonValueKind.Array)
             {
                 foreach (JsonElement a in assets.EnumerateArray())
@@ -134,17 +142,24 @@ internal static class UpdateReleaseParser
                     if (a.ValueKind != JsonValueKind.Object) continue;
                     if (!TryGetString(a, "browser_download_url", out string? url) || string.IsNullOrWhiteSpace(url))
                         continue;
-                    asset ??= url; // 首个可用资源作为兜底
+                    if (asset is null)
+                    {
+                        asset = url; // 首个可用资源作为兜底
+                        assetName = TryGetString(a, "name", out string? firstName) ? firstName : null;
+                        assetSize = ReadSize(a);
+                    }
                     string lower = url.ToLowerInvariant();
                     if (lower.EndsWith(".exe") || lower.EndsWith(".msi") || lower.EndsWith(".zip"))
                     {
                         asset = url; // 优先可执行安装资源
+                        assetName = TryGetString(a, "name", out string? prefName) ? prefName : assetName;
+                        assetSize = ReadSize(a);
                         break;
                     }
                 }
             }
 
-            info = new UpdateReleaseInfo(version, tag, name, body, published, prerelease, html, asset);
+            info = new UpdateReleaseInfo(version, tag, name, body, published, prerelease, html, asset, assetName, assetSize);
             return true;
         }
         catch (JsonException ex)
@@ -152,6 +167,15 @@ internal static class UpdateReleaseParser
             error = "JSON 解析失败：" + ex.Message;
             return false;
         }
+    }
+
+    private static long ReadSize(JsonElement asset)
+    {
+        if (asset.TryGetProperty("size", out JsonElement size)
+            && size.ValueKind == JsonValueKind.Number
+            && size.TryGetInt64(out long n) && n >= 0)
+            return n;
+        return -1;
     }
 
     private static bool TryGetString(JsonElement obj, string propertyName, out string? value)

@@ -8,6 +8,7 @@ public static class AppPaths
 {
     public const string AppFolderName = "GasM";
     public const string DatabaseFileName = "gasM.db";
+    public const string UpdateFolderName = "updates";
 
     public static string GetBaseDirectory(string? rootOverride = null) =>
         rootOverride ?? Path.Combine(
@@ -19,4 +20,8 @@ public static class AppPaths
 
     public static string GetLogDirectory(string? rootOverride = null) =>
         Path.Combine(GetBaseDirectory(rootOverride), "logs");
+
+    /// <summary>更新工作目录（staging/downloads/backup/install.log 均在其下，绝不写入应用目录）。</summary>
+    public static string GetUpdateDirectory(string? rootOverride = null) =>
+        Path.Combine(GetBaseDirectory(rootOverride), UpdateFolderName);
 }

@@ -712,14 +712,41 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 检查更新：GitHub Releases（GhostZZY-BBQ/GitAutoSyncManager） -->
+                        <!-- 检查更新：GitHub Releases（GhostZZY-BBQ/GitAutoSyncManager）；自动检查按间隔调度，ZIP 包应用内安装（备份+回滚+重启），EXE/MSI 移交用户运行 -->
                         <Border Style="{StaticResource CardBorderStyle}" Padding="16,14" Margin="0,0,0,14">
                             <StackPanel>
                                 <TextBlock Text="检查更新" Style="{StaticResource SectionTitleTextStyle}"
                                            Margin="0,0,0,4"/>
-                                <TextBlock Text="更新源：GitHub Releases（GitAutoSyncManager 官方发布渠道）"
+                                <TextBlock Text="更新源：GitHub Releases（GitAutoSyncManager 官方发布渠道）。ZIP 便携包在应用内安装：自动备份当前版本，安装失败自动回滚，完成后自动重启；EXE/MSI 安装包下载并校验完整性后，需手动运行安装程序。"
                                            FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
-                                           Margin="0,0,0,10"/>
+                                           TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                                <!-- 自动检查开关 + 间隔（即时持久化） -->
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="自动检查"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <CheckBox x:Name="UpdateAutoCheck" Content="自动检查更新"
+                                                  VerticalAlignment="Center"
+                                                  Checked="OnUpdateAutoCheckChanged" Unchecked="OnUpdateAutoCheckChanged"/>
+                                        <ComboBox x:Name="UpdateIntervalBox" Width="120" Margin="12,0,0,0"
+                                                  VerticalAlignment="Center" ToolTip="自动检查间隔"
+                                                  SelectionChanged="OnUpdateIntervalChanged">
+                                            <ComboBoxItem Content="每 6 小时" Tag="6"/>
+                                            <ComboBoxItem Content="每 12 小时" Tag="12"/>
+                                            <ComboBoxItem Content="每 24 小时" Tag="24"/>
+                                            <ComboBoxItem Content="每 3 天" Tag="72"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock x:Name="UpdateLastCheckText" FontSize="12"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           Text="上次自动检查：—" Margin="0,0,0,10"/>
+
                                 <StackPanel Orientation="Horizontal">
                                     <Button x:Name="SetUpdateButton" Content="检查更新" Padding="14,0"
                                             Style="{StaticResource PrimaryButton}"
@@ -727,14 +754,36 @@
                                     <Button x:Name="SetViewReleaseButton" Content="查看发布页" Padding="14,0"
                                             Margin="10,0,0,0" Visibility="Collapsed"
                                             Click="OnOpenUpdateLinkClick"/>
-                                    <Button x:Name="SetDownloadButton" Content="下载安装包" Padding="14,0"
+                                    <Button x:Name="UpdateDownloadButton" Content="下载安装包" Padding="14,0"
                                             Margin="10,0,0,0" Visibility="Collapsed"
-                                            Click="OnOpenUpdateLinkClick"/>
+                                            Click="OnDownloadUpdateClick"/>
+                                    <Button x:Name="UpdateInstallButton" Content="安装并重启" Padding="14,0"
+                                            Margin="10,0,0,0" Visibility="Collapsed"
+                                            Style="{StaticResource PrimaryButton}"
+                                            Click="OnInstallUpdateClick"/>
                                 </StackPanel>
+
+                                <!-- 检查结果 + 更新信息（最新版本/发布日期/Release 说明） -->
                                 <TextBlock x:Name="SetUpdateResultText" Margin="0,10,0,0"
                                            FontSize="12.5" TextWrapping="Wrap"
                                            Foreground="{StaticResource TextBodyBrush}"
                                            Text="尚未检查"/>
+                                <TextBlock x:Name="UpdateReleaseInfoText" Margin="0,6,0,0"
+                                           FontSize="12.5" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextBodyBrush}"
+                                           Visibility="Collapsed"/>
+                                <TextBlock x:Name="UpdateReleaseNotesText" Margin="0,4,0,0"
+                                           FontSize="12" TextWrapping="Wrap" MaxHeight="110"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           Visibility="Collapsed"/>
+
+                                <!-- 下载进度（真实字节/速度/剩余时间/失败原因） -->
+                                <ProgressBar x:Name="UpdateProgressBar" Height="6" Margin="0,10,0,0"
+                                             Minimum="0" Maximum="100" Visibility="Collapsed"/>
+                                <TextBlock x:Name="UpdateDownloadStatusText" Margin="0,6,0,0"
+                                           FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           Visibility="Collapsed"/>
                             </StackPanel>
                         </Border>
 

@@ -5,6 +5,7 @@ using GasM.Core.App;
 using GasM.Core.Data;
 using GasM.Core.Sync;
 using GasM.Core.Upload;
+using GasM.Core.Update;
 
 using MessageBox = System.Windows.MessageBox;
 
@@ -57,6 +58,16 @@ public partial class App : System.Windows.Application
                 pid = Environment.ProcessId,
                 baseDir,
             });
+
+            // 2.5) 清理历史更新产物：保留最近 1 个备份（回滚依据），删除更早备份与超过 24 小时的 staging；失败不阻塞启动
+            try
+            {
+                string exeDir = Path.GetDirectoryName(Environment.ProcessPath ?? "") ?? AppPaths.GetBaseDirectory();
+                int removed = new UpdateInstaller(exeDir).CleanupOldArtifacts(retainBackups: 1);
+                if (removed > 0)
+                    logger.Log("INFO", "已清理历史更新产物", new { removed });
+            }
+            catch { /* 清理失败不影响启动 */ }
 
             // 3) 引擎宿主：加载数据库，启动所有 Enabled 仓库的引擎（重启恢复）
             EngineHost host = await EngineHost.OpenAsync(AppPaths.GetDatabasePath(baseDir));

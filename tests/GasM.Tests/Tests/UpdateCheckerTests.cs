@@ -74,8 +74,8 @@ public sealed class UpdateCheckerTests
           "prerelease": false,
           "html_url": "https://github.com/o/r/releases/tag/v2.1.0",
           "assets": [
-            { "name": "notes.txt", "browser_download_url": "https://example.com/notes.txt" },
-            { "name": "app.exe", "browser_download_url": "https://example.com/app.exe" }
+            { "name": "notes.txt", "size": 12, "browser_download_url": "https://example.com/notes.txt" },
+            { "name": "app.exe", "size": 45678, "browser_download_url": "https://example.com/app.exe" }
           ]
         }
         """;
@@ -90,6 +90,8 @@ public sealed class UpdateCheckerTests
         Assert.False(info.Prerelease);
         Assert.Equal("https://github.com/o/r/releases/tag/v2.1.0", info.HtmlUrl);
         Assert.Equal("https://example.com/app.exe", info.DownloadAssetUrl, "应优先选择可执行安装资源");
+        Assert.Equal("app.exe", info.DownloadAssetName, "应记录所选资源的文件名");
+        Assert.Equal(45678L, info.DownloadAssetSizeBytes, "应记录所选资源的声明大小");
         Assert.NotNull(info.PublishedAt);
     }
 
