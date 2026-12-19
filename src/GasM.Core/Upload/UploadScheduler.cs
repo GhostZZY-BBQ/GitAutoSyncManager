@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using GasM.Core.Data;
 using GasM.Core.Sync;
@@ -6,12 +5,12 @@ using GasM.Core.Sync;
 namespace GasM.Core.Upload;
 
 /// <summary>
-/// 定时上传调度器（独立模块；依赖程序运行中——含托盘最小化；退出后不执行，不做任何宣传）。
-/// 模式 A（daily）：每天固定 HH:mm 触发；错过时间（关机/睡眠）→ 顺延到下一个未来时刻，不补执行。
-/// 模式 B（interval）：每 N 分钟触发，锚点为 max(上次运行时间, 本进程最近触发时间)；重启后锚点已过期 → 从 now+间隔 重新起算，不立即触发。
+/// 自动扫描上传调度器（v3：只保留固定间隔一种模式；独立模块；依赖程序运行中——含托盘最小化；退出后不执行，不做任何宣传）。
+/// 每 N 分钟触发一次扫描上传：锚点为 max(上次运行时间, 本进程最近触发时间)；重启后锚点已过期 → 从 now+间隔 重新起算，不立即触发。
+/// 每次触发执行 UploadService.UploadAllAsync(Scheduled)：扫描所有启用仓库，有变化 → 自动提交并推送；无变化 → 跳过（无需上传）。
 /// 防重叠：上一次定时上传仍在运行 → 跳过本次触发并记录原因；延迟触发（睡眠唤醒）迟到执行一次后进入下一周期，绝不排队多个。
-/// 计划（enabled/mode/time/interval）与运行记录（last_run_at/last_result）全部持久化到 settings 表，重启后恢复计划。
-/// 定时上传只推送已有本地提交，不自动提交未提交文件；无待推提交时跳过（只记 JSONL，不写历史）。
+/// 计划（enabled/interval）与运行记录（last_run_at/last_result）全部持久化到 settings 表，重启后恢复计划。
+/// 无变化扫描不记日志不写历史；同仓库同类失败 1 小时节流（见 UploadService.Record）。
 /// </summary>
 public sealed class UploadScheduler : IDisposable
 {
@@ -35,7 +34,7 @@ public sealed class UploadScheduler : IDisposable
         _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         Logger = logger;
-        _now = nowProvider ?? (() => DateTime.Now); // 生产：本地时间（与用户设定的 HH:mm 一致）
+        _now = nowProvider ?? (() => DateTime.Now); // 生产：本地时间（与界面显示的下次扫描时间一致）
     }
 
     private GasM.Core.App.JsonLineLogger? Logger { get; }
@@ -66,11 +65,9 @@ public sealed class UploadScheduler : IDisposable
             if (_stopped) throw new InvalidOperationException("调度器已停止");
             RescheduleNextLocked();
         }
-        Log("INFO", "定时上传调度器已启动", new
+        Log("INFO", "自动扫描上传调度器已启动", new
         {
             enabled = ReadEnabled(),
-            mode = ReadMode(),
-            time = ReadTimeRaw(),
             intervalMinutes = ReadIntervalMinutes(),
             nextRun = NextRun?.ToString("O"),
         });
@@ -87,8 +84,6 @@ public sealed class UploadScheduler : IDisposable
         Log("INFO", "上传计划已更新", new
         {
             enabled = ReadEnabled(),
-            mode = ReadMode(),
-            time = ReadTimeRaw(),
             intervalMinutes = ReadIntervalMinutes(),
             nextRun = NextRun?.ToString("O"),
         });
@@ -104,7 +99,7 @@ public sealed class UploadScheduler : IDisposable
             _token?.Dispose();
             _token = null;
         }
-        Log("INFO", "定时上传调度器已停止");
+        Log("INFO", "自动扫描上传调度器已停止");
     }
 
     public void Dispose() => Stop();
@@ -149,50 +144,44 @@ public sealed class UploadScheduler : IDisposable
                 if (!_stopped) RescheduleNextLocked();
             }
 
-            // 2. 防重叠：上一次定时上传仍在运行 → 跳过本次触发
+            // 2. 防重叠：上一次扫描上传仍在运行 → 跳过本次触发
             if (_service.IsGlobalRunActive)
             {
-                const string reason = "跳过：上一次定时上传仍在运行";
+                const string reason = "跳过：上一次扫描上传仍在运行";
                 Log("WARN", reason);
                 SafeSet("upload.scheduled.last_result", reason);
                 return;
             }
 
-            // 3. 执行定时上传（只推已有提交；不自动提交未提交文件）
+            // 3. 执行扫描上传（扫描所有启用仓库：有变化自动提交并推送；无变化跳过）
             UploadSummary summary = await _service.UploadAllAsync(UploadTrigger.Scheduled);
 
-            // 4. 持久化运行记录（重启后可见上次定时上传结果）
+            // 4. 持久化运行记录（重启后可见上次扫描结果；设置不是日志，每次都更新）
             SafeSet("upload.scheduled.last_run_at", _now().ToString("O"));
             SafeSet("upload.scheduled.last_result", FormatResult(summary));
-            Log("INFO", "定时上传完成", new
+
+            // 5. 只记有意义事件：有成功或失败才记摘要；全部"无需上传"时不记日志（防定时刷屏）
+            if (summary.Success + summary.Failed > 0)
             {
-                summary.Success,
-                summary.Skipped,
-                summary.Failed,
-                outcomes = summary.Outcomes.Select(o => new { o.RepoId, o.RepoName, Kind = o.Kind.ToString(), o.Message }),
-            });
+                Log("INFO", "扫描上传完成", new
+                {
+                    summary.Success,
+                    summary.Skipped,
+                    summary.Failed,
+                    outcomes = summary.Outcomes.Where(o => o.Kind != UploadRepoKind.SkippedNoCommits)
+                        .Select(o => new { o.RepoId, o.RepoName, Kind = o.Kind.ToString(), o.Message }),
+                });
+            }
         }
         catch (Exception ex)
         {
-            Log("ERROR", "定时上传触发异常", ex.Message);
+            Log("ERROR", "扫描上传触发异常", ex.Message);
             SafeSet("upload.scheduled.last_result", "异常：" + ex.Message);
         }
     }
 
-    private DateTime ComputeNextRun(DateTime now) =>
-        ReadMode() == "interval" ? ComputeIntervalNext(now) : ComputeDailyNext(now);
-
-    /// <summary>模式 A：今天 HH:mm，已过（含正好等于）则顺延明天；错过不补执行。</summary>
-    private DateTime ComputeDailyNext(DateTime now)
-    {
-        TimeSpan tod = ReadTime();
-        DateTime target = now.Date + tod;
-        if (target <= now) target = target.AddDays(1);
-        return target;
-    }
-
     /// <summary>
-    /// 模式 B：锚点 = max(上次运行时间, 本进程最近触发时间) + 间隔；无锚点或锚点已过期 → now + 间隔（不立即触发）。
+    /// 锚点 = max(上次运行时间, 本进程最近触发时间) + 间隔；无锚点或锚点已过期 → now + 间隔（不立即触发）。
     /// 以触发时刻为下界是防止 shadow 触发：旧版仅以完成时刻（last_run_at）为锚点，当上次运行耗时 &gt; 0 时
     /// 锚点+间隔 必落在本次触发时刻之后约一个运行时长处，导致每个周期多触发一次（真实运行实证，2026-12-19）。
     /// 重启后 _lastTriggerAt 为 null，锚点回退为持久化的 last_run_at，保留“从原周期恢复/过期重算”语义。
@@ -210,25 +199,9 @@ public sealed class UploadScheduler : IDisposable
         return next <= now ? now.AddMinutes(minutes) : next;
     }
 
+    private DateTime ComputeNextRun(DateTime now) => ComputeIntervalNext(now);
+
     private bool ReadEnabled() => SafeGet("upload.scheduled.enabled", "false") == "true";
-
-    private string ReadMode() => SafeGet("upload.scheduled.mode", "daily") == "interval" ? "interval" : "daily";
-
-    private string ReadTimeRaw() => SafeGet("upload.scheduled.time", "08:00");
-
-    private TimeSpan ReadTime()
-    {
-        // 手动解析 "H:mm"/"HH:mm"：.NET 的 TimeSpan 自定义格式对冒号/转义的处理不可靠，
-        // 这里按 ":" 分割 + 范围校验，确定性且与区域设置无关。
-        string raw = ReadTimeRaw().Trim();
-        int idx = raw.IndexOf(':');
-        if (idx > 0
-            && int.TryParse(raw.AsSpan(0, idx), NumberStyles.None, CultureInfo.InvariantCulture, out int h)
-            && int.TryParse(raw.AsSpan(idx + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int m)
-            && h is >= 0 and <= 23 && m is >= 0 and <= 59)
-            return new TimeSpan(h, m, 0);
-        return TimeSpan.FromHours(8); // 解析失败回退默认 08:00
-    }
 
     private int ReadIntervalMinutes()
     {

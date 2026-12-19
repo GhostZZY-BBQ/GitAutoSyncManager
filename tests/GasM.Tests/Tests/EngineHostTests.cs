@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using GasM.Core.App;
 using GasM.Core.Data;
 using GasM.Core.Git;
@@ -8,8 +7,9 @@ using GasM.Tests.Framework;
 namespace GasM.Tests.Tests;
 
 /// <summary>
-/// EngineHost 集成测试：真实临时仓库 + 真实 git.exe + 真实 DB + 真实 FileSystemWatcher，无 Mock。
-/// 验证应用编排层能力：添加/移除/暂停/恢复/停用切换/停止清理/重启恢复。
+/// EngineHost 集成测试（v3）：真实临时仓库 + 真实 git.exe + 真实 DB，无 Mock。
+/// v3 起引擎不再由 FileSystemWatcher 自动触发提交/推送（生产上传走 UploadService 显式流程）；
+/// 本文件验证应用编排层能力：添加/移除/暂停/恢复/停用切换/停止清理/重启恢复/显式 SyncNow 提交。
 /// </summary>
 public sealed class EngineHostTests : IDisposable
 {
@@ -50,29 +50,18 @@ public sealed class EngineHostTests : IDisposable
         return r.Success ? r.StdOut.Trim() : "";
     }
 
-    private static async Task<bool> WaitUntilAsync(Func<Task<bool>> probe, int timeoutMs = 20_000)
-    {
-        var sw = Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < timeoutMs)
-        {
-            if (await probe()) return true;
-            await Task.Delay(50);
-        }
-        return await probe();
-    }
-
     private RepoInfo NewRepo(string work, string name) => new()
     {
         Name = name,
         Path = work,
-        AutoCommit = true,
+        AutoCommit = true, // 引擎旧开关仍为 schema 兼容字段；显式 SyncNow 周期需要它来提交
         AutoPush = false,
         DebounceSeconds = 1,
         Enabled = true,
     };
 
     [Test]
-    public async Task AddRepo_CreatesRunningEngine_ThatAutoCommits()
+    public async Task AddRepo_CreatesRunningEngine_ExplicitSyncNow_Commits()
     {
         string work = await CreateGitRepoAsync("add");
         string head0 = await HeadAsync(work);
@@ -85,8 +74,8 @@ public sealed class EngineHostTests : IDisposable
         Assert.Equal(1, host.Sessions.Count);
 
         await File.WriteAllTextAsync(Path.Combine(work, "auto.txt"), "x");
-        bool moved = await WaitUntilAsync(async () => (await HeadAsync(work)) != head0);
-        Assert.True(moved, "EngineHost 应驱动真实 SyncEngine 完成自动提交");
+        await host.SyncNowAsync(session.Repo.Id); // 显式触发一个完整周期（v3 无文件监控自动提交）
+        Assert.NotEqual(head0, await HeadAsync(work), "显式 SyncNow 应驱动真实 SyncEngine 完成提交");
     }
 
     [Test]
@@ -143,10 +132,10 @@ public sealed class EngineHostTests : IDisposable
         Assert.Equal(work, s2.Repo.Path);
         Assert.Equal(RepoState.Watching, s2.Engine.State);
 
-        // 重启后仍应能自动提交
+        // 重启后仍应能提交（显式 SyncNow；v3 无文件监控自动提交）
         await File.WriteAllTextAsync(Path.Combine(work, "after-restart.txt"), "y");
-        bool moved = await WaitUntilAsync(async () => (await HeadAsync(work)) != head0);
-        Assert.True(moved, "重启恢复后应继续自动提交");
+        await host2.SyncNowAsync(s2.Repo.Id);
+        Assert.NotEqual(head0, await HeadAsync(work), "重启恢复后显式 SyncNow 应继续完成提交");
     }
 
     [Test]
@@ -175,10 +164,10 @@ public sealed class EngineHostTests : IDisposable
         RepoSession session = await host.AddRepoAsync(NewRepo(work, "toggle"));
         long id = session.Repo.Id;
 
-        await host.UpdateRepoAsync(id, autoCommit: true, autoPush: false, enabled: false);
+        await host.UpdateRepoAsync(id, enabled: false);
         Assert.Empty(host.Sessions);
 
-        await host.UpdateRepoAsync(id, autoCommit: true, autoPush: false, enabled: true);
+        await host.UpdateRepoAsync(id, enabled: true);
         Assert.Equal(1, host.Sessions.Count);
         RepoSession? s = host.Get(id);
         Assert.NotNull(s);

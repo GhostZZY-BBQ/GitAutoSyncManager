@@ -7,7 +7,13 @@ using GasM.Core.Security;
 namespace GasM.Core.Sync;
 
 /// <summary>
-/// 单仓库同步引擎：FileSystemWatcher → 防抖 → 决策周期 → 隔离提交/推送。
+/// 单仓库同步引擎（v3）：显式触发的决策周期 → 隔离提交/推送。
+///
+/// v3 起不再使用 FileSystemWatcher 自动提交/推送：
+/// 生产环境的上传统一由 UploadService 按「自动扫描上传（固定间隔）」或「一键上传」触发
+/// （扫描 → 密钥扫描 → 隔离提交 → 推送，见 UploadService.UploadCoreAsync）。
+/// 引擎保留完整周期能力（候选计算/密钥扫描/退避重试/暂存让路/冲突阻断），仅供显式调用：
+/// EngineHost.SyncNowAsync 与测试驱动；RepoInfo.AutoCommit/AutoPush 旧开关已取消（v3 迁移置 0）。
 ///
 /// 设计要点（稳定性优先）：
 /// - 所有 git 写操作走 GitRepo 白名单 API（隔离索引提交 + CAS 引用更新），绝不 reset/clean/checkout；
@@ -18,7 +24,7 @@ namespace GasM.Core.Sync;
 /// - 周期互斥（Interlocked），周期中到达的触发合并为一次重跑（_rerunRequested）；
 /// - 任何未捕获异常只记录历史，绝不让进程崩溃。
 ///
-/// 线程模型：FSW 事件线程只触发防抖；周期在调度器回调/调用方线程执行；
+/// 线程模型：周期在调度器回调/调用方线程执行；
 /// 数据库经 SqliteConnection 内部锁串行化。UI 层通过事件订阅状态变化，不得跨线程直接操作控件。
 /// </summary>
 public sealed class SyncEngine : IDisposable
@@ -33,9 +39,6 @@ public sealed class SyncEngine : IDisposable
     private readonly IReadOnlyList<string> _extraExcludes;
 
     private ExclusionRules _rules = ExclusionRules.Empty;
-    private FileSystemWatcher? _watcher;
-    private Debouncer? _debouncer;
-    private CancellationTokenSource? _cts;
     private bool _started;
     private bool _disposed;
 
@@ -85,7 +88,11 @@ public sealed class SyncEngine : IDisposable
 
     // ---------- 生命周期 ----------
 
-    /// <summary>校验仓库、加载排除规则、启动文件监控。非 git 仓库则进入 Error 并返回。</summary>
+    /// <summary>
+    /// 校验仓库、加载排除规则、标记就绪（Watching）。非 git 仓库则进入 Error 并返回。
+    /// v3 起不再创建 FileSystemWatcher：文件变化不会触发任何自动提交/推送，
+    /// 上传只由 UploadService（一键/定时扫描）或显式 SyncNowAsync 执行。
+    /// </summary>
     public async Task StartAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -99,57 +106,17 @@ public sealed class SyncEngine : IDisposable
         }
 
         _started = true;
-        _cts = new CancellationTokenSource();
         LoadRules();
 
-        var debounce = TimeSpan.FromSeconds(Math.Clamp(_repo.DebounceSeconds, 1, 3600));
-        _debouncer = new Debouncer(_scheduler, debounce, OnCycleDue);
-
-        _watcher = new FileSystemWatcher(_repo.Path)
-        {
-            IncludeSubdirectories = true,
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite
-                         | NotifyFilters.Size | NotifyFilters.CreationTime,
-            InternalBufferSize = 64 * 1024,
-        };
-        _watcher.Changed += OnFileSystemEvent;
-        _watcher.Created += OnFileSystemEvent;
-        _watcher.Deleted += OnFileSystemEvent;
-        _watcher.Renamed += OnFileSystemEvent;
-        // FSW 缓冲区溢出等错误：触发一次全量扫描兜底（status 才是事实来源）
-        _watcher.Error += (_, _) => OnCycleDue();
-        _watcher.EnableRaisingEvents = true;
-
         SetState(RepoState.Watching);
-        Log(HistoryKind.Info, "开始监控仓库");
     }
 
-    /// <summary>停止监控（保留配置）。运行中的周期会被取消。</summary>
+    /// <summary>停止（保留配置）。运行中的周期不再被取消（已无 FSW/取消源）。</summary>
     public void Stop()
     {
         if (!_started || _disposed) return;
         _started = false;
-        try { _debouncer?.Cancel(); } catch { }
-        DetachWatcher();
-        try { _cts?.Cancel(); } catch { }
         SetState(RepoState.Idle);
-    }
-
-    private void DetachWatcher()
-    {
-        var w = _watcher;
-        if (w == null) return;
-        _watcher = null;
-        try
-        {
-            w.EnableRaisingEvents = false;
-            w.Changed -= OnFileSystemEvent;
-            w.Created -= OnFileSystemEvent;
-            w.Deleted -= OnFileSystemEvent;
-            w.Renamed -= OnFileSystemEvent;
-            w.Dispose(); // Error 事件为 lambda，随 Dispose 一并停止
-        }
-        catch { }
     }
 
     public void Pause()
@@ -169,7 +136,7 @@ public sealed class SyncEngine : IDisposable
         Log(HistoryKind.UserAction, "用户恢复自动同步");
     }
 
-    /// <summary>立即执行一个同步周期（UI「立即同步」按钮与测试使用）。</summary>
+    /// <summary>立即执行一个同步周期（显式调用入口：测试与宿主 SyncNowAsync；生产上传走 UploadService）。</summary>
     public async Task SyncNowAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -214,7 +181,7 @@ public sealed class SyncEngine : IDisposable
     internal const string FallbackCommitMessage = "自动同步：文件更新";
 
     /// <summary>
-    /// 构建提交消息：前缀区分自动（文件系统事件驱动）与手动（「立即同步」）触发。
+    /// 构建提交消息：前缀区分自动（自动扫描上传）与手动（一键上传）触发。
     /// 安全保证：任何情况下都返回非空字符串；生成失败时回退到 <see cref="FallbackCommitMessage"/>。
     /// </summary>
     internal static string BuildCommitMessage(int fileCount, bool manualTrigger)
@@ -236,32 +203,11 @@ public sealed class SyncEngine : IDisposable
         if (_disposed) return;
         _disposed = true;
         Stop();
-        try { _debouncer?.Dispose(); } catch { }
-        try { _cts?.Dispose(); } catch { }
     }
 
-    // ---------- 事件入口 ----------
+    // ---------- 周期入口 ----------
 
-    private void OnFileSystemEvent(object sender, FileSystemEventArgs e)
-    {
-        if (_disposed || !_started) return;
-        // 忽略 .git 内部变化（含引擎自身的索引同步写入、status 的索引刷新），
-        // 避免"git 操作 → FSW 事件 → 周期 → git 操作"的反馈循环。
-        // 工作区文件变化才是同步信号；.git 变化（如用户在其他终端 pull）通常会伴随工作区文件变化。
-        if (IsInsideGitDir(e)) return;
-        try { _debouncer?.Trigger(); } catch { /* 竞态下 FSW 可能已释放，忽略 */ }
-    }
-
-    private bool IsInsideGitDir(FileSystemEventArgs e)
-    {
-        string full = e.FullPath;
-        if (full.Length <= _repo.Path.Length) return false;
-        string rest = full[_repo.Path.Length..].TrimStart('\\', '/');
-        return rest.Length == 4 && rest.Equals(".git", StringComparison.OrdinalIgnoreCase)
-            || rest.StartsWith(".git" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>防抖到期/重试唤醒的统一入口：拿到周期槽位则执行，否则标记补跑。</summary>
+    /// <summary>重试唤醒的统一入口：拿到周期槽位则执行，否则标记补跑。</summary>
     private void OnCycleDue()
     {
         if (_disposed || !_started) return;
@@ -273,7 +219,7 @@ public sealed class SyncEngine : IDisposable
 
     private async Task RunCycleGuardedAsync()
     {
-        CancellationToken ct = _cts?.Token ?? CancellationToken.None;
+        CancellationToken ct = CancellationToken.None;
         try
         {
             await RunCycleCoreAsync(ct);
@@ -595,7 +541,7 @@ public sealed class SyncEngine : IDisposable
             ? _nextRetryAtUtc - DateTime.UtcNow
             : TimeSpan.Zero;
         try { _scheduler.Schedule(() => OnCycleDue(), delay); }
-        catch { /* 调度失败不影响数据；下一次 FSW 事件会重新触发周期 */ }
+        catch { /* 调度失败不影响数据；下一次显式触发会重新评估 */ }
     }
 
     /// <summary>

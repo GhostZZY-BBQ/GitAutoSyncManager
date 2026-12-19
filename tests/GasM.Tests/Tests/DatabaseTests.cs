@@ -42,7 +42,7 @@ public sealed class DatabaseTests : IDisposable
         Assert.True(db.TableExists("repositories"));
         Assert.True(db.TableExists("settings"));
         Assert.True(db.TableExists("history"));
-        Assert.Equal(2, db.UserVersion);
+        Assert.Equal(3, db.UserVersion, "全新数据库应直接建到版本 3（v3 上传模式简化）");
     }
 
     [Test]
@@ -62,8 +62,8 @@ public sealed class DatabaseTests : IDisposable
             Assert.Equal("RepoA", loaded!.Name);
             Assert.Equal(RepoState.Watching, loaded.State);
             Assert.Equal(60, loaded.DebounceSeconds);
-            Assert.True(loaded.AutoCommit);
-            Assert.True(loaded.AutoPush);
+            Assert.False(loaded.AutoCommit, "v3：新增仓库默认不自动提交（上传统一由 UploadService 执行）");
+            Assert.False(loaded.AutoPush, "v3：新增仓库默认不自动推送");
             Assert.True(loaded.Enabled);
         }
     }

@@ -95,8 +95,12 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
         return session;
     }
 
-    /// <summary>更新仓库设置。enabled=false 时停止并移除会话；enabled=true 且无会话时重建并启动。</summary>
-    public async Task UpdateRepoAsync(long repoId, bool autoCommit, bool autoPush, bool enabled)
+    /// <summary>
+    /// 更新仓库设置。enabled=false 时停止并移除会话；enabled=true 且无会话时重建并启动。
+    /// v3 起仓库不再有 自动提交/自动推送 开关（上传统一由 UploadService 按扫描间隔/一键执行），
+    /// 本方法只处理启用/禁用。
+    /// </summary>
+    public async Task UpdateRepoAsync(long repoId, bool enabled)
     {
         EnsureNotStopped();
         RepoInfo repo;
@@ -110,8 +114,6 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
 
         // 有会话时必须修改引擎持有的同一 RepoInfo 对象（引擎每周期实时读取），否则运行中的引擎看不到设置变化
         RepoInfo target = existing?.Repo ?? repo;
-        target.AutoCommit = autoCommit;
-        target.AutoPush = autoPush;
         target.Enabled = enabled;
         _db.Repos.Update(target);
 
@@ -139,7 +141,6 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
                 throw;
             }
         }
-        // 运行中切换 AutoCommit/AutoPush：RepoInfo 为引擎共享引用，引擎每周期实时读取，无需重启
 
         SessionsChanged?.Invoke();
     }

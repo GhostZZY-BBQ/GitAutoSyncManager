@@ -7,7 +7,7 @@ using MessageBox = System.Windows.MessageBox;
 
 namespace GasM.App;
 
-/// <summary>添加仓库对话框：路径 + 名称 + 自动提交/自动推送开关。git 有效性由 EngineHost.AddRepoAsync 校验。</summary>
+/// <summary>添加仓库对话框：路径 + 名称（v3：无每仓库上传开关；提交与推送由自动扫描上传/一键上传统一处理）。git 有效性由 EngineHost.AddRepoAsync 校验。</summary>
 public partial class AddRepoDialog : Window
 {
     /// <summary>点击"添加"且校验通过后非 null。</summary>
@@ -50,8 +50,6 @@ public partial class AddRepoDialog : Window
         {
             Name = name,
             Path = Path.GetFullPath(path),
-            AutoCommit = AutoCommitCheck.IsChecked == true,
-            AutoPush = AutoPushCheck.IsChecked == true,
             Enabled = true,
         };
         DialogResult = true;

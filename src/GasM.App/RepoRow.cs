@@ -35,8 +35,6 @@ public sealed class RepoRow : INotifyPropertyChanged
     public System.Windows.Media.Brush StateBrush => UiStateBrush(State);
     public System.Windows.Media.Brush StateTagBackground => UiStateTagBackground(State);
     public string LastSyncText => _repo.LastSyncAt is { } t ? t.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
-    public bool AutoCommit => _repo.AutoCommit;
-    public bool AutoPush => _repo.AutoPush;
     public bool Enabled => _repo.Enabled;
 
     // ---------- 未推送计数（本地计算，不联网） ----------
@@ -59,11 +57,6 @@ public sealed class RepoRow : INotifyPropertyChanged
 
     /// <summary>是否显示错误行（LastErrorText 非空）。</summary>
     public bool HasError => !string.IsNullOrWhiteSpace(_repo.LastError);
-
-    /// <summary>有运行中会话时才可"立即同步"。</summary>
-    public bool CanSync => _host.Get(RepoId) != null;
-
-    public string PauseResumeText => State == RepoState.Paused ? "恢复" : "暂停";
 
     /// <summary>
     /// 异步刷新未推送计数（EngineHost.GetPushBacklogAsync：本地 git 计算，不联网）。
@@ -95,7 +88,7 @@ public sealed class RepoRow : INotifyPropertyChanged
     internal static string UiStateText(RepoState s) => s switch
     {
         RepoState.Idle => "空闲",
-        RepoState.Watching => "监控中",
+        RepoState.Watching => "就绪",
         RepoState.Debouncing => "防抖等待",
         RepoState.Checking => "检查中",
         RepoState.Committing => "提交中",

@@ -16,6 +16,7 @@ using GasM.Core.Upload;
 using MessageBox = System.Windows.MessageBox;
 using CheckBox = System.Windows.Controls.CheckBox;
 using Button = System.Windows.Controls.Button;
+using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
 
 namespace GasM.App;
 
@@ -216,7 +217,7 @@ public partial class MainWindow : Window
         }
         string logName = "";
         try { logName = Path.GetFileName(_logger.CurrentFilePath); } catch { }
-        StatusBarText.Text = $"共 {total} 个仓库 · 监控中 {watching} · 已暂停 {paused} · 异常 {abnormal} · 日志: {logName}";
+        StatusBarText.Text = $"共 {total} 个仓库 · 就绪 {watching} · 已暂停 {paused} · 异常 {abnormal} · 日志: {logName}";
     }
 
     // ---------- 页面导航（五页） ----------
@@ -342,7 +343,7 @@ public partial class MainWindow : Window
         try
         {
             await _host.AddRepoAsync(repo);
-            _logger.Log("INFO", "添加仓库", new { repo.Name, repo.Path, repo.AutoCommit, repo.AutoPush });
+            _logger.Log("INFO", "添加仓库", new { repo.Name, repo.Path });
         }
         catch (Exception ex)
         {
@@ -376,34 +377,6 @@ public partial class MainWindow : Window
     private static RepoRow? RowOf(object sender) =>
         sender is FrameworkElement { DataContext: RepoRow row } ? row : null;
 
-    private async void OnSyncNowClick(object sender, RoutedEventArgs e)
-    {
-        RepoRow? row = RowOf(sender);
-        if (row == null) return;
-        _logger.Log("INFO", "用户操作: 立即同步", new { row.Name, row.RepoId });
-        try
-        {
-            await _host.SyncNowAsync(row.RepoId);
-            await row.RefreshAheadAsync();
-            UpdateAheadTotal();
-        }
-        catch (Exception ex) { _logger.Log("ERROR", "立即同步失败", new { row.Name, error = ex.Message }); }
-    }
-
-    private void OnPauseResumeClick(object sender, RoutedEventArgs e)
-    {
-        RepoRow? row = RowOf(sender);
-        if (row == null) return;
-        bool toPause = row.State != RepoState.Paused;
-        try
-        {
-            if (toPause) _host.Pause(row.RepoId);
-            else _host.Resume(row.RepoId);
-            _logger.Log("INFO", toPause ? "用户操作: 暂停" : "用户操作: 恢复", new { row.Name, row.RepoId });
-        }
-        catch (Exception ex) { LogWarn(toPause ? "暂停失败" : "恢复失败", ex); }
-    }
-
     private async void OnRemoveClick(object sender, RoutedEventArgs e)
     {
         RepoRow? row = RowOf(sender);
@@ -433,14 +406,13 @@ public partial class MainWindow : Window
 
     private async void OnCheckboxClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not CheckBox cb || cb.DataContext is not RepoRow row) return;
-        bool autoCommit = cb.Name == "AutoCommitCheck" ? cb.IsChecked == true : row.AutoCommit;
-        bool autoPush = cb.Name == "AutoPushCheck" ? cb.IsChecked == true : row.AutoPush;
-        bool enabled = cb.Name == "EnabledCheck" ? cb.IsChecked == true : row.Enabled;
+        // v3：每仓库只剩「启用」开关（自动提交/自动推送已并入统一上传流程，由全局自动扫描或一键上传触发）
+        if (sender is not CheckBox cb || cb.Name != "EnabledCheck" || cb.DataContext is not RepoRow row) return;
+        bool enabled = cb.IsChecked == true;
         try
         {
-            await _host.UpdateRepoAsync(row.RepoId, autoCommit, autoPush, enabled);
-            _logger.Log("INFO", "更新仓库设置", new { row.Name, autoCommit, autoPush, enabled });
+            await _host.UpdateRepoAsync(row.RepoId, enabled);
+            _logger.Log("INFO", "更新仓库设置", new { row.Name, enabled });
         }
         catch (Exception ex)
         {
@@ -450,9 +422,9 @@ public partial class MainWindow : Window
         }
     }
 
-    // ---------- 上传（v2：推送的唯一出口；手动一键上传 / 定时上传） ----------
+    // ---------- 上传（v3：统一流程——扫描→安全检查→自动提交→推送；一键上传 / 自动扫描上传） ----------
 
-    /// <summary>一键上传全部：推送全部启用仓库的本地提交（单仓库失败不中断其余；上传中按钮禁用防连点）。</summary>
+    /// <summary>一键上传全部：立即扫描全部启用仓库（有变化自动提交并推送；单仓库失败不中断其余；上传中按钮禁用防连点）。</summary>
     private async void OnUploadAllClick(object sender, RoutedEventArgs e)
     {
         if (!UploadAllButton.IsEnabled) return;
@@ -514,7 +486,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>工作台上传控制卡：待推数由 UpdateAheadTotal 维护；此处刷新定时状态/下次运行/上次上传（全部读持久化设置，无模拟数据）。</summary>
+    /// <summary>工作台上传控制卡：待推数由 UpdateAheadTotal 维护；此处刷新自动扫描状态/下次扫描/上次上传（全部读持久化设置，无模拟数据）。</summary>
     private void RefreshUploadCard()
     {
         try
@@ -522,20 +494,19 @@ public partial class MainWindow : Window
             SettingsRepository settings = _host.Settings;
 
             bool scheduledEnabled = settings.Get("upload.scheduled.enabled", "false") == "true";
+            // 同步工作台扫描开关状态（先比较再赋值，避免与 OnDashScanClick 形成反馈环）
+            if (DashScanCheck.IsChecked != scheduledEnabled) DashScanCheck.IsChecked = scheduledEnabled;
             if (!scheduledEnabled)
             {
-                UploadScheduleText.Text = "未启用";
+                UploadScheduleText.Text = "已暂停";
             }
             else
             {
+                int minutes = ReadIntervalMinutes(settings);
                 DateTime? next = _uploadScheduler.NextRun;
-                string nextText = next is { } t ? $"下次 {t:MM-dd HH:mm}" : "下次 —";
-                string? lastAt = settings.Get("upload.scheduled.last_run_at");
-                string? lastResult = settings.Get("upload.scheduled.last_result");
-                string lastText = lastAt is { } a && TryParseIsoDt(a, out DateTime lt)
-                    ? $" · 上次 {lt.ToLocalTime():MM-dd HH:mm}（{lastResult ?? "—"}）"
-                    : "";
-                UploadScheduleText.Text = $"已启用 · {nextText}{lastText}";
+                UploadScheduleText.Text = next is { } t
+                    ? $"每 {minutes} 分钟 · 下次 {t:MM-dd HH:mm}"
+                    : $"每 {minutes} 分钟 · 下次 —";
             }
 
             string lastUpload = FormatLastUpload(settings);
@@ -545,12 +516,43 @@ public partial class MainWindow : Window
         catch (Exception ex) { LogWarn("刷新上传信息失败", ex); }
     }
 
+    /// <summary>工作台扫描开关：勾选=恢复自动扫描，取消=暂停（持久化 + 调度器立即重算；用户启停属有意义事件，记日志）。</summary>
+    private void OnDashScanClick(object sender, RoutedEventArgs e)
+    {
+        bool enabled = DashScanCheck.IsChecked == true;
+        try
+        {
+            SettingsRepository settings = _host.Settings;
+            settings.Set("upload.scheduled.enabled", enabled ? "true" : "false");
+            _uploadScheduler.ApplySettings();
+            _logger.Log("INFO", enabled ? "用户操作: 开启自动扫描" : "用户操作: 暂停自动扫描", new
+            {
+                intervalMinutes = ReadIntervalMinutes(settings),
+                nextRun = _uploadScheduler.NextRun?.ToString("O"),
+            });
+            RefreshUploadSettingsCard();
+        }
+        catch (Exception ex)
+        {
+            LogWarn("切换自动扫描失败", ex);
+            try { DashScanCheck.IsChecked = !enabled; } catch { /* 回滚显示失败忽略 */ } // 回滚显示
+        }
+    }
+
+    /// <summary>读取持久化间隔分钟数（非法/缺失回退 60，与调度器 ReadIntervalMinutes 同语义）。</summary>
+    private static int ReadIntervalMinutes(SettingsRepository settings)
+    {
+        string raw = settings.Get("upload.scheduled.interval_minutes", "60") ?? "60";
+        return int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n is >= 1 and <= 1440
+            ? n : 60;
+    }
+
     /// <summary>"上次上传"行（upload.last.*，手动/定时共用；未上传过返回占位文本）。</summary>
     private static string FormatLastUpload(SettingsRepository settings)
     {
         string? at = settings.Get("upload.last.at");
         if (at == null || !TryParseIsoDt(at, out DateTime t)) return "尚未上传";
-        string trigger = settings.Get("upload.last.trigger", "manual") == "scheduled" ? "定时" : "手动";
+        string trigger = settings.Get("upload.last.trigger", "manual") == "scheduled" ? "自动" : "手动";
         string result = settings.Get("upload.last.result") ?? "—";
         string? summary = settings.Get("upload.last.summary");
         string summaryText = string.IsNullOrEmpty(summary) ? "" : $"（{summary}）";
@@ -593,33 +595,25 @@ public partial class MainWindow : Window
         catch { /* 应用正在退出 */ }
     }
 
-    // ---------- 设置页：上传（定时上传计划） ----------
+    // ---------- 设置页：上传（自动扫描计划：开关 + 间隔） ----------
 
-    /// <summary>设置页上传卡：读取持久化设置并显示（计划 + 下次/上次运行，全部真实记录）。</summary>
+    /// <summary>设置页上传卡：读取持久化设置并显示（开关 + 间隔 + 当前状态 + 下次扫描 + 上次扫描结果，全部真实记录）。</summary>
     private void RefreshUploadSettingsCard()
     {
         try
         {
             SettingsRepository settings = _host.Settings;
             bool enabled = settings.Get("upload.scheduled.enabled", "false") == "true";
-            string mode = settings.Get("upload.scheduled.mode", "daily") == "interval" ? "interval" : "daily";
+            int minutes = ReadIntervalMinutes(settings);
 
             ScheduledEnabledCheck.IsChecked = enabled;
-            UploadModeDailyCheck.IsChecked = mode == "daily";
-            UploadModeIntervalCheck.IsChecked = mode == "interval";
-            UploadTimeBox.Text = settings.Get("upload.scheduled.time", "08:00");
-            UploadIntervalBox.Text = settings.Get("upload.scheduled.interval_minutes", "60");
-            UpdateUploadModeVisibility();
+            SelectIntervalItem(minutes);
 
-            // 设置卡三字段：计划模式摘要 / 下次触发 / 上次定时运行结果（此前从未赋值，恒显"—"）
-            UploadModeText.Text = enabled
-                ? (mode == "daily"
-                    ? $"每天 {settings.Get("upload.scheduled.time", "08:00")}"
-                    : $"每 {settings.Get("upload.scheduled.interval_minutes", "60")} 分钟")
-                : "未启用";
+            // 当前状态：每 N 分钟自动扫描 / 未启用
+            UploadModeText.Text = enabled ? $"每 {minutes} 分钟自动扫描" : "未启用";
             DateTime? nextRun = _uploadScheduler?.NextRun;
             UploadNextRunText.Text = enabled && nextRun is DateTime nr
-                ? $"下次触发：{nr:MM-dd HH:mm:ss}"
+                ? $"下次扫描：{nr:MM-dd HH:mm:ss}"
                 : "—";
             string lastResult = settings.Get("upload.scheduled.last_result", "");
             if (lastResult == "") UploadSchedLastText.Text = "—";
@@ -632,33 +626,28 @@ public partial class MainWindow : Window
         catch (Exception ex) { LogWarn("读取上传设置失败", ex); }
     }
 
-    private void OnUploadModeChanged(object sender, RoutedEventArgs e) => UpdateUploadModeVisibility();
-
-    private void UpdateUploadModeVisibility()
+    /// <summary>按分钟数选中间隔项；不在选项内（旧库异常值）回退选中 60，不强制写回设置。</summary>
+    private void SelectIntervalItem(int minutes)
     {
-        if (UploadTimeRow == null || UploadIntervalRow == null) return; // InitializeComponent 期间可能触发
-        bool daily = UploadModeDailyCheck.IsChecked == true;
-        UploadTimeRow.Visibility = daily ? Visibility.Visible : Visibility.Collapsed;
-        UploadIntervalRow.Visibility = daily ? Visibility.Collapsed : Visibility.Visible;
+        ComboBoxItem? target = null;
+        foreach (object item in UploadIntervalBox.Items)
+            if (item is ComboBoxItem ci && ci.Tag as string is string tag
+                && int.TryParse(tag, NumberStyles.None, CultureInfo.InvariantCulture, out int v) && v == minutes)
+            { target = ci; break; }
+        if (target == null)
+            foreach (object item in UploadIntervalBox.Items)
+                if (item is ComboBoxItem d && d.Tag as string == "60") { target = d; break; }
+        UploadIntervalBox.SelectedItem = target;
     }
 
-    /// <summary>保存上传计划：校验 → 持久化 → 调度器立即重算（改计划立即生效）。</summary>
+    /// <summary>保存自动扫描设置：持久化 → 调度器立即重算（改设置立即生效）。</summary>
     private void OnUploadSettingsSaveClick(object sender, RoutedEventArgs e)
     {
         bool enabled = ScheduledEnabledCheck.IsChecked == true;
-        bool daily = UploadModeDailyCheck.IsChecked == true;
-        string time = UploadTimeBox.Text.Trim();
-        string intervalText = UploadIntervalBox.Text.Trim();
-
-        if (daily && !IsValidUploadTime(time))
+        int minutes = SelectedIntervalMinutes();
+        if (minutes <= 0)
         {
-            MessageBox.Show(this, "请输入有效的时间（24 小时制 HH:mm，00:00-23:59）",
-                "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-        if (!daily && (!int.TryParse(intervalText, out int minutes) || minutes < 1 || minutes > 1440))
-        {
-            MessageBox.Show(this, "请输入有效的间隔（1-1440 分钟）",
+            MessageBox.Show(this, "请选择扫描间隔",
                 "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -667,58 +656,48 @@ public partial class MainWindow : Window
         {
             SettingsRepository settings = _host.Settings;
             settings.Set("upload.scheduled.enabled", enabled ? "true" : "false");
-            settings.Set("upload.scheduled.mode", daily ? "daily" : "interval");
-            if (daily) settings.Set("upload.scheduled.time", time);
-            else settings.Set("upload.scheduled.interval_minutes", intervalText);
+            settings.Set("upload.scheduled.interval_minutes", minutes.ToString(CultureInfo.InvariantCulture));
 
-            _uploadScheduler.ApplySettings(); // 改计划立即重算下次触发
-            _logger.Log("INFO", "保存上传计划设置", new
+            _uploadScheduler.ApplySettings(); // 改设置立即重算下次扫描
+            _logger.Log("INFO", "保存自动扫描设置", new
             {
                 enabled,
-                mode = daily ? "daily" : "interval",
-                time,
-                intervalMinutes = intervalText,
+                intervalMinutes = minutes,
                 nextRun = _uploadScheduler.NextRun?.ToString("O"),
             });
             RefreshUploadSettingsCard();
         }
         catch (Exception ex)
         {
-            LogWarn("保存上传计划设置失败", ex);
+            LogWarn("保存自动扫描设置失败", ex);
             MessageBox.Show(this, "保存失败: " + ex.Message, "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
-    /// <summary>恢复默认：定时上传关闭 · 每天 08:00 · 间隔 60 分钟。</summary>
+    /// <summary>读取当前选中的间隔分钟数（未选中或非法返回 -1）。</summary>
+    private int SelectedIntervalMinutes() =>
+        UploadIntervalBox.SelectedItem is ComboBoxItem ci && ci.Tag as string is string tag
+        && int.TryParse(tag, NumberStyles.None, CultureInfo.InvariantCulture, out int v) && v is >= 1 and <= 1440
+            ? v : -1;
+
+    /// <summary>恢复默认：自动扫描关闭 · 间隔 60 分钟（v3 已无每天固定时间模式，不再重写 mode/time 键）。</summary>
     private void OnUploadSettingsResetClick(object sender, RoutedEventArgs e)
     {
         MessageBoxResult r = MessageBox.Show(this,
-            "恢复上传计划为默认设置？\n（定时上传关闭 · 每天 08:00 · 间隔 60 分钟）",
+            "恢复自动扫描设置为默认？\n（自动扫描关闭 · 间隔 60 分钟）",
             "Git Auto Sync Manager", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (r != MessageBoxResult.Yes) return;
         try
         {
             SettingsRepository settings = _host.Settings;
             settings.Set("upload.scheduled.enabled", "false");
-            settings.Set("upload.scheduled.mode", "daily");
-            settings.Set("upload.scheduled.time", "08:00");
             settings.Set("upload.scheduled.interval_minutes", "60");
             _uploadScheduler.ApplySettings();
-            _logger.Log("INFO", "上传计划设置已恢复默认");
+            _logger.Log("INFO", "自动扫描设置已恢复默认");
             RefreshUploadSettingsCard();
         }
-        catch (Exception ex) { LogWarn("恢复上传计划默认失败", ex); }
-    }
-
-    /// <summary>校验 HH:mm（手动解析，与 UploadScheduler.ReadTime 同逻辑；解析失败由调度器回退 08:00，此处直接拒绝保存）。</summary>
-    private static bool IsValidUploadTime(string raw)
-    {
-        int idx = raw.IndexOf(':');
-        return idx > 0
-            && int.TryParse(raw.AsSpan(0, idx), NumberStyles.None, CultureInfo.InvariantCulture, out int h)
-            && int.TryParse(raw.AsSpan(idx + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int m)
-            && h is >= 0 and <= 23 && m is >= 0 and <= 59;
+        catch (Exception ex) { LogWarn("恢复自动扫描默认失败", ex); }
     }
 
     private static bool TryParseIsoDt(string raw, out DateTime value) =>

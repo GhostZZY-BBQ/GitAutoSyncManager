@@ -9,11 +9,12 @@ using GasM.Tests.Framework;
 namespace GasM.Tests.Tests;
 
 /// <summary>
-/// UploadScheduler 测试：ManualScheduler 虚拟时钟 + nowProvider 注入，确定性验证：
-/// 每天固定时间到点触发；错过时间顺延次日不补执行；固定间隔周期触发；
-/// 禁用不触发；改计划立即重算下次时间；重启从持久化设置恢复计划；
-/// 上一次仍在运行时跳过本次触发（不重叠）；间隔锚点过期后从 now+间隔 重新起算。
+/// UploadScheduler 测试（v3：仅固定间隔自动扫描）：ManualScheduler 虚拟时钟 + nowProvider 注入，确定性验证：
+/// 间隔周期触发；禁用不触发；改间隔立即重算下次时间；重启从持久化设置恢复计划；
+/// 上一次仍在运行时跳过本次触发（不重叠）；间隔锚点过期后从 now+间隔 重新起算；
+/// 触发后下次时间 = 触发时刻 + 间隔（shadow 触发守护）。
 /// 上传本身为真实 git 操作（临时仓库 + 本地裸远端），无 Mock。
+/// v3 已删除"每天固定时间"模式，对应测试随功能一并移除。
 /// </summary>
 public sealed class UploadSchedulerTests : IDisposable
 {
@@ -63,9 +64,9 @@ public sealed class UploadSchedulerTests : IDisposable
         string Remote,
         string RemoteHead0);
 
-    /// <summary>建好「有远端、已推送种子、另有 1 个未推提交」的仓库上下文并写入调度设置。</summary>
+    /// <summary>建好「有远端、已推送种子、另有 1 个未推提交」的仓库上下文并写入调度设置（v3：仅间隔模式）。</summary>
     private async Task<SchedTestContext> CreateContextAsync(
-        string name, string? time = null, string mode = "daily", string enabled = "true", int interval = 60)
+        string name, string enabled = "true", int interval = 60)
     {
         GitCli git = new();
         string tag = Guid.NewGuid().ToString("N").Substring(0, 8);
@@ -81,7 +82,7 @@ public sealed class UploadSchedulerTests : IDisposable
         Assert.True((await Run(git, work, "remote", "add", "origin", remote)).Success);
         Assert.True((await Run(git, work, "push", "-q", "-u", "origin", "main")).Success);
         string remoteHead0 = await HeadAsync(remote);
-        // 本地再提交一个未推送的提交，供定时上传推送
+        // 本地再提交一个未推送的提交，供自动扫描上传推送
         await File.WriteAllTextAsync(Path.Combine(work, "next.txt"), "next");
         Assert.True((await Run(git, work, "add", "-A")).Success);
         Assert.True((await Run(git, work, "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-q", "-m", "next")).Success);
@@ -97,8 +98,6 @@ public sealed class UploadSchedulerTests : IDisposable
         _disposables.Add(service);
         ManualScheduler manual = new();
         host.Settings.Set("upload.scheduled.enabled", enabled);
-        host.Settings.Set("upload.scheduled.mode", mode);
-        if (time != null) host.Settings.Set("upload.scheduled.time", time);
         host.Settings.Set("upload.scheduled.interval_minutes", interval.ToString());
         UploadScheduler scheduler = new(service, manual, host.Settings, nowProvider: () => manual.Now);
         return new SchedTestContext(host, service, manual, scheduler, s.Repo.Id, work, remote, remoteHead0);
@@ -112,43 +111,9 @@ public sealed class UploadSchedulerTests : IDisposable
     }
 
     [Test]
-    public async Task Daily_FiresAtConfiguredTime_UploadsThenReschedulesNextDay()
-    {
-        SchedTestContext ctx = await CreateContextAsync("daily1", time: "01:00");
-        ctx.Scheduler.Start();
-        Assert.Equal(new DateTime(2020, 1, 1, 1, 0, 0, DateTimeKind.Utc), ctx.Scheduler.NextRun, "首次下次运行应为今天 01:00");
-
-        ctx.Manual.Advance(TimeSpan.FromHours(1));
-        await AwaitTrigger(ctx);
-        Assert.Equal(await HeadAsync(ctx.Remote), await HeadAsync(ctx.Work), "触发后远端应与本地一致");
-        Assert.Equal(1, ctx.Host.History.Query(kind: HistoryKind.ScheduledUpload, limit: 50).Count);
-        Assert.NotNull(ctx.Host.Settings.Get("upload.scheduled.last_run_at"));
-        Assert.Equal(new DateTime(2020, 1, 2, 1, 0, 0, DateTimeKind.Utc), ctx.Scheduler.NextRun, "触发后应自动排到次日");
-        ctx.Scheduler.Stop();
-    }
-
-    [Test]
-    public async Task Daily_MissedTime_DefersToNextDay_NoBacklogCatchUp()
-    {
-        SchedTestContext ctx = await CreateContextAsync("daily2", time: "01:00");
-        ctx.Manual.Advance(TimeSpan.FromMinutes(90)); // 虚拟时钟到 01:30，已过今天 01:00
-        ctx.Scheduler.Start();
-        Assert.Equal(new DateTime(2020, 1, 2, 1, 0, 0, DateTimeKind.Utc), ctx.Scheduler.NextRun, "错过的时间应顺延到次日，不补执行");
-
-        ctx.Manual.Advance(TimeSpan.FromHours(1)); // 02:30，未到次日 01:00
-        Assert.Null(ctx.Scheduler.RunningTrigger, "未到次日时间不得触发");
-        Assert.Equal(0, ctx.Host.History.Query(kind: HistoryKind.ScheduledUpload, limit: 50).Count);
-
-        ctx.Manual.Advance(TimeSpan.FromHours(23)); // 次日 01:30，已过 01:00
-        await AwaitTrigger(ctx);
-        Assert.Equal(1, ctx.Host.History.Query(kind: HistoryKind.ScheduledUpload, limit: 50).Count);
-        ctx.Scheduler.Stop();
-    }
-
-    [Test]
     public async Task Interval_FiresEveryInterval_RecordsLastRun()
     {
-        SchedTestContext ctx = await CreateContextAsync("interval1", mode: "interval", interval: 60);
+        SchedTestContext ctx = await CreateContextAsync("interval1", interval: 60);
         ctx.Scheduler.Start();
         Assert.Equal(ctx.Manual.Now.AddMinutes(60), ctx.Scheduler.NextRun, "无 last_run_at 时首次运行 = now + 间隔");
 
@@ -173,7 +138,7 @@ public sealed class UploadSchedulerTests : IDisposable
     [Test]
     public async Task Disabled_NeverFires()
     {
-        SchedTestContext ctx = await CreateContextAsync("disabled", enabled: "false", time: "01:00");
+        SchedTestContext ctx = await CreateContextAsync("disabled", enabled: "false");
         ctx.Scheduler.Start();
         Assert.False(ctx.Scheduler.IsEnabled);
         Assert.Null(ctx.Scheduler.NextRun);
@@ -187,15 +152,15 @@ public sealed class UploadSchedulerTests : IDisposable
     [Test]
     public async Task ApplySettings_RecomputesNextRunImmediately()
     {
-        SchedTestContext ctx = await CreateContextAsync("change", time: "02:00");
+        SchedTestContext ctx = await CreateContextAsync("change", interval: 60);
         ctx.Scheduler.Start();
-        Assert.Equal(new DateTime(2020, 1, 1, 2, 0, 0, DateTimeKind.Utc), ctx.Scheduler.NextRun);
+        Assert.Equal(ctx.Manual.Now.AddMinutes(60), ctx.Scheduler.NextRun);
 
-        ctx.Host.Settings.Set("upload.scheduled.time", "01:00");
+        ctx.Host.Settings.Set("upload.scheduled.interval_minutes", "30");
         ctx.Scheduler.ApplySettings();
-        Assert.Equal(new DateTime(2020, 1, 1, 1, 0, 0, DateTimeKind.Utc), ctx.Scheduler.NextRun, "改计划应立即重算下次时间");
+        Assert.Equal(ctx.Manual.Now.AddMinutes(30), ctx.Scheduler.NextRun, "改间隔应立即重算下次时间");
 
-        ctx.Manual.Advance(TimeSpan.FromMinutes(60)); // 01:00 触发（旧计划 02:00 本不会触发）
+        ctx.Manual.Advance(TimeSpan.FromMinutes(30)); // 30 分钟触发（旧计划 60 分钟本不会触发）
         await AwaitTrigger(ctx);
         Assert.Equal(1, ctx.Host.History.Query(kind: HistoryKind.ScheduledUpload, limit: 50).Count);
         ctx.Scheduler.Stop();
@@ -204,18 +169,18 @@ public sealed class UploadSchedulerTests : IDisposable
     [Test]
     public async Task Restart_RestoresPlanFromPersistedSettings()
     {
-        SchedTestContext ctx = await CreateContextAsync("restart", time: "01:00");
+        SchedTestContext ctx = await CreateContextAsync("restart", interval: 60);
         ctx.Scheduler.Start();
-        Assert.Equal(new DateTime(2020, 1, 1, 1, 0, 0, DateTimeKind.Utc), ctx.Scheduler.NextRun);
+        Assert.Equal(ctx.Manual.Now.AddMinutes(60), ctx.Scheduler.NextRun);
         ctx.Scheduler.Stop();
 
         // 模拟重启：新调度器实例从同一份持久化设置恢复计划
         UploadScheduler scheduler2 = new(ctx.Service, ctx.Manual, ctx.Host.Settings, nowProvider: () => ctx.Manual.Now);
         scheduler2.Start();
         Assert.True(scheduler2.IsEnabled);
-        Assert.Equal(new DateTime(2020, 1, 1, 1, 0, 0, DateTimeKind.Utc), scheduler2.NextRun, "重启后应从持久化设置恢复计划");
+        Assert.Equal(ctx.Manual.Now.AddMinutes(60), scheduler2.NextRun, "重启后应从持久化设置恢复计划");
 
-        ctx.Manual.Advance(TimeSpan.FromHours(1));
+        ctx.Manual.Advance(TimeSpan.FromMinutes(60));
         Task? t = scheduler2.RunningTrigger;
         if (t != null) await t;
         Assert.Equal(1, ctx.Host.History.Query(kind: HistoryKind.ScheduledUpload, limit: 50).Count);
@@ -225,11 +190,11 @@ public sealed class UploadSchedulerTests : IDisposable
     [Test]
     public async Task Overlap_PreviousRunStillActive_SkipsThisTrigger()
     {
-        SchedTestContext ctx = await CreateContextAsync("overlap", time: "00:30");
+        SchedTestContext ctx = await CreateContextAsync("overlap", interval: 60);
         Assert.True(ctx.Service.TryEnterGlobalGuard(), "测试前置：模拟上一次上传仍在运行");
         ctx.Scheduler.Start();
 
-        ctx.Manual.Advance(TimeSpan.FromMinutes(30)); // 00:30 到点触发
+        ctx.Manual.Advance(TimeSpan.FromMinutes(60)); // 到点触发
         await AwaitTrigger(ctx);
 
         Assert.Equal(0, ctx.Host.History.Query(kind: HistoryKind.ScheduledUpload, limit: 50).Count, "忙时应跳过，不得上传");
@@ -244,7 +209,7 @@ public sealed class UploadSchedulerTests : IDisposable
     [Test]
     public async Task Interval_StaleAnchorAfterRestart_RestartsFromNowPlusInterval()
     {
-        SchedTestContext ctx = await CreateContextAsync("interval2", mode: "interval", interval: 60);
+        SchedTestContext ctx = await CreateContextAsync("interval2", interval: 60);
         // 模拟重启前最后一次运行在 5 小时前（已过期）
         ctx.Host.Settings.Set("upload.scheduled.last_run_at", ctx.Manual.Now.AddHours(-5).ToString("O"));
         ctx.Scheduler.Start();
@@ -268,7 +233,7 @@ public sealed class UploadSchedulerTests : IDisposable
     [Test]
     public async Task Interval_NextRunIsTriggerTimePlusInterval_NoShadowTrigger()
     {
-        SchedTestContext ctx = await CreateContextAsync("interval3", mode: "interval", interval: 60);
+        SchedTestContext ctx = await CreateContextAsync("interval3", interval: 60);
         ctx.Scheduler.Start();
         ctx.Manual.Advance(TimeSpan.FromMinutes(60)); // 虚拟时刻 T 首次触发
         await AwaitTrigger(ctx);

@@ -8,8 +8,10 @@ using GasM.Tests.Framework;
 namespace GasM.Tests.Tests;
 
 /// <summary>
-/// SyncEngine 集成测试：真实临时仓库 + 真实 git.exe + 真实 FileSystemWatcher + 虚拟时钟调度器，无 Mock。
-/// 沙箱内可验证：自动提交 / 用户暂存暂停 / 密钥阻断 / 排除规则 / 重试耗尽 / 生命周期；
+/// SyncEngine 集成测试（v3）：真实临时仓库 + 真实 git.exe + 虚拟时钟调度器，无 Mock。
+/// v3 起引擎不再使用 FileSystemWatcher 自动触发：本文件以显式 SyncNowAsync 驱动周期，
+/// 验证自动提交 / 用户暂存让路 / 密钥阻断 / 排除规则 / 重试耗尽 / 生命周期 / 冲突阻断；
+/// 生产上传流程（扫描→安全检查→提交→推送）由 UploadServiceTests 覆盖。
 /// 推送与冲突场景依赖 git 传输（sh.exe），在非沙箱上下文验证。
 /// </summary>
 public sealed class SyncEngineTests : IDisposable
@@ -68,7 +70,7 @@ public sealed class SyncEngineTests : IDisposable
         {
             Name = Path.GetFileName(work),
             Path = work,
-            AutoCommit = true,
+            AutoCommit = true, // 引擎旧开关仍为 schema 兼容字段；v3 生产迁移置 0，显式周期由本测试开启
             AutoPush = autoPush,
             DebounceSeconds = 1,
             Enabled = true,
@@ -85,19 +87,7 @@ public sealed class SyncEngineTests : IDisposable
     private static Task<GitResult> Run(GitCli git, string cwd, params string[] args)
         => git.RunAsync(cwd, args, null, 30_000, default);
 
-    /// <summary>轮询直至条件满足（真实等待 git/FSW；超时返回 false，由断言报告）。</summary>
-    private static async Task<bool> WaitUntilAsync(Func<Task<bool>> probe, int timeoutMs = 20_000)
-    {
-        var sw = Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < timeoutMs)
-        {
-            if (await probe()) return true;
-            await Task.Delay(50);
-        }
-        return await probe();
-    }
-
-    /// <summary>驱动虚拟时钟并轮询结果（FSW 事件为真实异步，循环覆盖时序）。</summary>
+    /// <summary>驱动虚拟时钟并轮询结果（重试唤醒为调度器回调，循环覆盖时序）。</summary>
     private static async Task DriveAsync(Setup s, Func<Task<bool>> done, int timeoutMs = 20_000)
     {
         var sw = Stopwatch.StartNew();
@@ -118,15 +108,15 @@ public sealed class SyncEngineTests : IDisposable
         => s.Db.History.Query(s.RepoId, kind, 10).Count > 0;
 
     [Test]
-    public async Task Engine_AutoCommit_CommitsNewFile()
+    public async Task Engine_SyncNow_CommitsNewFile()
     {
         var s = await SetupRepoAsync(autoPush: false, withRemote: false);
         await s.Engine.StartAsync();
 
         await File.WriteAllTextAsync(Path.Combine(s.Work, "new.txt"), "hello");
-        await DriveAsync(s, async () => s.Engine.State == RepoState.Watching && await HeadMoved(s));
+        await s.Engine.SyncNowAsync(); // 显式触发一个完整周期
 
-        Assert.True(await HeadMoved(s), "自动提交未在超时内发生");
+        Assert.True(await HeadMoved(s), "显式周期应完成提交");
         string head = await HeadAsync(s);
         var show = await Run(s.Git, s.Work, "-c", "core.quotepath=false",
             "show", "--name-only", "--format=", head);
@@ -145,16 +135,16 @@ public sealed class SyncEngineTests : IDisposable
         await s.Engine.StartAsync();
         await File.WriteAllTextAsync(Path.Combine(s.Work, "unstaged.txt"), "engine should wait");
 
-        await DriveAsync(s, () => Task.FromResult(s.Engine.State == RepoState.Paused));
+        await s.Engine.SyncNowAsync();
         Assert.Equal(RepoState.Paused, s.Engine.State);
         Assert.Equal(s.InitialHead, await HeadAsync(s)); // 用户暂存期间绝不自动提交
 
-        // 用户取消暂存后，引擎应恢复并自动提交剩余变更
+        // 用户取消暂存后，显式周期应恢复并自动提交剩余变更
         Assert.True((await Run(s.Git, s.Work, "restore", "--staged", "staged.txt")).Success);
         await File.WriteAllTextAsync(Path.Combine(s.Work, "after.txt"), "resume");
-        await DriveAsync(s, async () => s.Engine.State == RepoState.Watching && await HeadMoved(s));
+        await s.Engine.SyncNowAsync();
 
-        Assert.True(await HeadMoved(s), "取消暂存后引擎未恢复自动提交");
+        Assert.True(await HeadMoved(s), "取消暂存后周期应完成提交");
         string head = await HeadAsync(s);
         var show = await Run(s.Git, s.Work, "-c", "core.quotepath=false",
             "show", "--name-only", "--format=", head);
@@ -171,7 +161,7 @@ public sealed class SyncEngineTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(s.Work, "secret.txt"),
             "token = " + secret + "\n");
 
-        await DriveAsync(s, () => Task.FromResult(s.Engine.State == RepoState.Paused));
+        await s.Engine.SyncNowAsync();
 
         Assert.Equal(RepoState.Paused, s.Engine.State);
         Assert.True(HasHistory(s, HistoryKind.SecurityBlock));
@@ -192,9 +182,9 @@ public sealed class SyncEngineTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(s.Work, "newdir", "sub", "b.txt"), "b");
         File.Move(Path.Combine(s.Work, "seed.txt"), Path.Combine(s.Work, "renamed.txt"));
 
-        await DriveAsync(s, async () => s.Engine.State == RepoState.Watching && await HeadMoved(s));
+        await s.Engine.SyncNowAsync();
 
-        Assert.True(await HeadMoved(s), "提交未在超时内发生");
+        Assert.True(await HeadMoved(s), "显式周期应完成提交");
         string head = await HeadAsync(s);
         var show = await Run(s.Git, s.Work, "-c", "core.quotepath=false",
             "show", "--name-only", "--format=", head);
@@ -221,6 +211,7 @@ public sealed class SyncEngineTests : IDisposable
         await s.Engine.StartAsync();
 
         await File.WriteAllTextAsync(Path.Combine(s.Work, "doomed.txt"), "will commit then fail push");
+        await s.Engine.SyncNowAsync(); // 首周期：提交 + 推送失败（安排重试）
         await DriveAsync(s, () => Task.FromResult(s.Engine.State == RepoState.Error));
 
         Assert.Equal(RepoState.Error, s.Engine.State);
@@ -257,7 +248,7 @@ public sealed class SyncEngineTests : IDisposable
         await s.Engine.StartAsync();
 
         await File.WriteAllTextAsync(Path.Combine(s.Work, "pushed.txt"), "to the remote");
-        await DriveAsync(s, async () => s.Engine.State == RepoState.Watching && HasHistory(s, HistoryKind.Push));
+        await s.Engine.SyncNowAsync(); // 显式周期：提交 + 推送
 
         Assert.True(HasHistory(s, HistoryKind.Push), "应产生推送成功历史");
         string workHead = await HeadAsync(s);
@@ -285,14 +276,14 @@ public sealed class SyncEngineTests : IDisposable
 
         await s.Engine.StartAsync();
         await File.WriteAllTextAsync(Path.Combine(s.Work, "local.txt"), "local work");
-        await DriveAsync(s, () => Task.FromResult(s.Engine.State == RepoState.Conflict));
+        await s.Engine.SyncNowAsync();
 
         Assert.Equal(RepoState.Conflict, s.Engine.State);
         Assert.True(HasHistory(s, HistoryKind.Conflict));
         Assert.Equal(s.InitialHead, await HeadAsync(s)); // 分叉时不自动提交，等待人工处理
     }
 
-    // ---------- 提交消息：自动/手动区分 + 安全回退 ----------
+    // ---------- 提交消息：手动/自动区分 + 安全回退 ----------
 
     [Test]
     public async Task Engine_SyncNow_CommitMessageMarkedAsManual()
@@ -301,26 +292,12 @@ public sealed class SyncEngineTests : IDisposable
         await s.Engine.StartAsync();
         await File.WriteAllTextAsync(Path.Combine(s.Work, "manual.txt"), "manual trigger");
 
-        await s.Engine.SyncNowAsync(); // 用户「立即同步」→ 手动触发
+        await s.Engine.SyncNowAsync(); // 显式周期 → manualTrigger: true
 
-        Assert.True(await HeadMoved(s), "立即同步应完成提交");
+        Assert.True(await HeadMoved(s), "显式周期应完成提交");
         List<HistoryEvent> commits = s.Db.History.Query(s.RepoId, HistoryKind.Commit, 5);
         Assert.NotEmpty(commits);
-        Assert.Contains("手动同步", commits[0].Message, "立即同步产生的提交必须与自动提交区分");
-    }
-
-    [Test]
-    public async Task Engine_AutoCommit_CommitMessageMarkedAsAuto()
-    {
-        var s = await SetupRepoAsync(autoPush: false, withRemote: false);
-        await s.Engine.StartAsync();
-        await File.WriteAllTextAsync(Path.Combine(s.Work, "auto.txt"), "auto trigger");
-        await DriveAsync(s, async () => s.Engine.State == RepoState.Watching && await HeadMoved(s));
-
-        List<HistoryEvent> commits = s.Db.History.Query(s.RepoId, HistoryKind.Commit, 5);
-        Assert.NotEmpty(commits);
-        Assert.Contains("自动同步", commits[0].Message);
-        Assert.Contains("1 个文件变更", commits[0].Message);
+        Assert.Contains("手动同步", commits[0].Message, "显式周期产生的提交必须与自动提交区分");
     }
 
     [Test]
@@ -345,7 +322,7 @@ public sealed class SyncEngineTests : IDisposable
     [Test]
     public async Task Engine_GetLocalAheadCount_UsesLocalRemoteTrackingRef_NoTransport()
     {
-        // 不启动引擎（避免 FSW 周期干扰）：纯本地 git 读取，无网络/无传输层
+        // 不启动引擎：纯本地 git 读取，无网络/无传输层
         var s = await SetupRepoAsync(autoPush: false, withRemote: false);
         string bare = Path.Combine(_root, "bare-ahead.git");
         Assert.True((await Run(s.Git, s.Work, "init", "--bare", "-q", "-b", "main", bare)).Success);

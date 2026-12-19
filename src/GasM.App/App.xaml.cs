@@ -152,17 +152,28 @@ public partial class App : System.Windows.Application
         base.OnExit(e);
     }
 
-    /// <summary>v2 上传策略迁移提示（只记一次）：迁移已把受影响仓库的 auto_push 翻转为 0。</summary>
+    /// <summary>v2/v3 上传策略迁移提示（各只记一次）：
+    /// v2 已把受影响仓库的 auto_push 翻转为 0；
+    /// v3 只保留「自动扫描上传（固定间隔）」与「一键上传」，删除每天固定时间模式与每仓库开关。</summary>
     private static void LogUploadMigrationAck(SettingsRepository settings, JsonLineLogger logger)
     {
         try
         {
-            string? migrated = settings.Get("upload.policy.migrated.v2");
-            if (string.IsNullOrEmpty(migrated)) return; // 本次启动未发生迁移
-            if (!string.IsNullOrEmpty(settings.Get("upload.policy.migrated.v2.ack"))) return; // 已提示过
-            logger.Log("INFO", "上传策略已迁移到 v2：自动推送已关闭，改为手动一键上传或定时上传",
-                new { migration = migrated });
-            settings.Set("upload.policy.migrated.v2.ack", DateTime.UtcNow.ToString("O"));
+            string? v2 = settings.Get("upload.policy.migrated.v2");
+            if (!string.IsNullOrEmpty(v2) && string.IsNullOrEmpty(settings.Get("upload.policy.migrated.v2.ack")))
+            {
+                logger.Log("INFO", "上传策略已迁移到 v2：自动推送已关闭，改为手动一键上传或定时上传",
+                    new { migration = v2 });
+                settings.Set("upload.policy.migrated.v2.ack", DateTime.UtcNow.ToString("O"));
+            }
+
+            string? v3 = settings.Get("upload.policy.migrated.v3");
+            if (!string.IsNullOrEmpty(v3) && string.IsNullOrEmpty(settings.Get("upload.policy.migrated.v3.ack")))
+            {
+                logger.Log("INFO", "上传模式已迁移到 v3：只保留自动扫描上传（固定间隔）与一键上传；每天固定时间模式与每仓库自动提交/推送开关已移除",
+                    new { migration = v3 });
+                settings.Set("upload.policy.migrated.v3.ack", DateTime.UtcNow.ToString("O"));
+            }
         }
         catch { /* 迁移提示失败不影响启动 */ }
     }

@@ -23,6 +23,42 @@ public sealed class GitRepo
 
     public string RepoPath { get; }
 
+    // ---------- 隔离提交临时目录 ----------
+
+    private static string? _tempDirCache;
+    private static readonly object _tempDirSync = new();
+
+    /// <summary>
+    /// 隔离提交的临时目录（临时索引/pathspec）：优先系统 Temp；
+    /// 不可写时（受限运行环境，如进程沙箱禁止写 Temp）回退到 %LOCALAPPDATA%\GasM\tmp。
+    /// 结果进程内缓存；全部候选都不可写时返回系统 Temp（由调用方自然报错）。
+    /// </summary>
+    private static string ResolveTempDir()
+    {
+        string? cached = _tempDirCache;
+        if (cached != null) return cached;
+        lock (_tempDirSync)
+        {
+            if (_tempDirCache != null) return _tempDirCache;
+            string fallback = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GasM", "tmp");
+            foreach (string candidate in new[] { Path.GetTempPath(), fallback })
+            {
+                try
+                {
+                    Directory.CreateDirectory(candidate);
+                    string probe = Path.Combine(candidate, ".gasM-probe-" + Guid.NewGuid().ToString("N"));
+                    File.WriteAllBytes(probe, Array.Empty<byte>());
+                    File.Delete(probe);
+                    _tempDirCache = candidate;
+                    return candidate;
+                }
+                catch { /* 该候选目录不可写：尝试下一个 */ }
+            }
+            return Path.GetTempPath();
+        }
+    }
+
     /// <param name="path">仓库工作目录。</param>
     /// <param name="cli">git 执行器；null 时自动解析。</param>
     /// <param name="identity">显式提交身份；null 时使用仓库配置，再缺失则用 FallbackIdentity。</param>
@@ -226,7 +262,8 @@ public sealed class GitRepo
             return new GitCommitOutcome(CommitOutcomeKind.NoHead, null, "仓库无当前分支（unborn HEAD）");
         string? head = await HeadOidAsync(ct);
 
-        string tempIndex = Path.Combine(Path.GetTempPath(), $"gasM-index-{Guid.NewGuid():N}");
+        string tempDir = ResolveTempDir();
+        string tempIndex = Path.Combine(tempDir, $"gasM-index-{Guid.NewGuid():N}");
         string? tempPathspec = null;
         try
         {
@@ -243,7 +280,7 @@ public sealed class GitRepo
             // 2. 暂存候选文件（-A 含删除；pathspec-from-file 支持大量文件与特殊字符）
             if (filesRelative.Count > 0)
             {
-                tempPathspec = Path.Combine(Path.GetTempPath(), $"gasM-pathspec-{Guid.NewGuid():N}");
+                tempPathspec = Path.Combine(tempDir, $"gasM-pathspec-{Guid.NewGuid():N}");
                 await File.WriteAllBytesAsync(
                     tempPathspec,
                     Utf8NoBom.GetBytes(string.Join('\0', filesRelative) + "\0"), ct);
