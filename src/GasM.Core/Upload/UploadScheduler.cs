@@ -22,6 +22,9 @@ public sealed class UploadScheduler : IDisposable
     private IDisposable? _token;
     private bool _stopped;
     private DateTime? _lastTriggerAt; // 本进程最近一次实际触发时刻（shadow 防护：间隔锚点与 last_run_at 取 max）
+    // 进程内已排定的下一次触发时刻（与定时器一致）；NextRun 据此显示。与持久化 last_run_at（重启恢复锚点）职责分离：
+    // last_run_at 在触发体完成时刷新为完成时刻，任务有耗时时不能用作进程内"下次触发"显示锚点（否则显示晚于真实触发一个运行时长）。
+    private DateTime? _nextScheduledAt;
 
     public UploadScheduler(
         UploadService service,
@@ -42,15 +45,22 @@ public sealed class UploadScheduler : IDisposable
     /// <summary>定时上传是否启用（实时读设置）。</summary>
     public bool IsEnabled => ReadEnabled();
 
-    /// <summary>下次定时触发时间（禁用时 null；Kind 跟随 nowProvider，生产为本地时间）。</summary>
+    /// <summary>
+    /// 下次定时触发时间（禁用时 null；Kind 跟随 nowProvider，生产为本地时间）。
+    /// 返回进程内已排定的实际触发时刻（_nextScheduledAt，与定时器一致），而非用 last_run_at 重算：
+    /// last_run_at 在触发体完成时刷新为完成时刻，任务耗时 &gt; 0 时若以它重算，显示会晚于真实触发点一个
+    /// 运行时长（独立复查发现）。重启恢复（进程内无触发记录）仍由 ComputeIntervalNext 以持久化 last_run_at
+    /// 为锚点，二者职责分离。
+    /// </summary>
     public DateTime? NextRun
     {
         get
         {
             if (!ReadEnabled()) return null;
-            DateTime now = _now();
-            DateTime next = ComputeNextRun(now);
-            return next > now ? next : null; // 计算结果必为未来时刻；防御性过滤
+            DateTime? next;
+            lock (_gate) next = _nextScheduledAt; // 原子快照已排定的触发时刻（写入在 _gate 内）
+            if (next == null) return null;        // 未排定（禁用/未启动/已停止重排）
+            return next > _now() ? next : null;   // 防御性：已过期时刻不显示
         }
     }
 
@@ -98,6 +108,7 @@ public sealed class UploadScheduler : IDisposable
             _stopped = true;
             _token?.Dispose();
             _token = null;
+            _nextScheduledAt = null; // 停止后不再有下次触发：清除已排定时刻，NextRun 随之返回 null
         }
         Log("INFO", "自动扫描上传调度器已停止");
     }
@@ -111,11 +122,13 @@ public sealed class UploadScheduler : IDisposable
     {
         _token?.Dispose();
         _token = null;
+        _nextScheduledAt = null; // 先清除旧排定；禁用或未排定时 NextRun 返回 null
         if (!ReadEnabled()) return;
         DateTime now = _now();
         DateTime next = ComputeNextRun(now);
         TimeSpan delay = next - now;
         if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+        _nextScheduledAt = next; // 记录实际排定的触发时刻（NextRun 显示与之一致；对应定时器 delay）
         _token = _scheduler.Schedule(OnTimer, delay);
     }
 

@@ -13,6 +13,8 @@ namespace GasM.Tests.Tests;
 /// 间隔周期触发；禁用不触发；改间隔立即重算下次时间；重启从持久化设置恢复计划；
 /// 上一次仍在运行时跳过本次触发（不重叠）；间隔锚点过期后从 now+间隔 重新起算；
 /// 触发后下次时间 = 触发时刻 + 间隔（shadow 触发守护）。
+/// 任务有耗时时 NextRun 仍等于实际触发时刻（触发时刻+间隔），不受完成时刻 last_run_at 影响。
+/// 停止后 NextRun 返回 null（停止生命周期）。
 /// 上传本身为真实 git 操作（临时仓库 + 本地裸远端），无 Mock。
 /// v3 已删除"每天固定时间"模式，对应测试随功能一并移除。
 /// </summary>
@@ -241,5 +243,56 @@ public sealed class UploadSchedulerTests : IDisposable
         Assert.Equal(triggerAt.AddMinutes(60), ctx.Scheduler.NextRun,
             "触发后的下次触发的触发时刻 + 间隔（不得以完成时刻为锚点产生 shadow 触发）");
         ctx.Scheduler.Stop();
+    }
+
+    /// <summary>
+    /// 不变量：任务执行耗时 &gt; 0 时，UI 显示的下次扫描时间（NextRun）必须等于定时器实际触发时刻
+    /// （触发时刻 + 间隔），而不是 完成时刻(last_run_at) + 间隔。
+    /// 背景（独立复查发现）：旧实现 NextRun 每次用 max(last_run_at, 触发时刻)+间隔 重算；触发体完成时
+    /// last_run_at 被刷新为完成时刻，任务一旦有耗时 D，显示值就会比真实触发点晚一个 D（设置页与工作台
+    /// 都会显示偏晚的"下次扫描"）。ManualScheduler 虚拟时钟在真实 git 任务执行期间不前进，无法自然产生
+    /// 耗时差，故本测试把持久化的完成时刻显式置为「触发时刻 + 耗时」，确定性复现"有耗时任务完成后"的
+    /// 持久化状态（等价于任务耗时 D 的真实完成结果），再验证 UI 显示与实际触发一致。
+    /// </summary>
+    [Test]
+    public async Task Interval_TaskWithDuration_NextRunMatchesActualTriggerTime()
+    {
+        SchedTestContext ctx = await CreateContextAsync("duration", interval: 60);
+        ctx.Scheduler.Start();
+        ctx.Manual.Advance(TimeSpan.FromMinutes(60)); // 首次触发于虚拟时刻 T
+        await AwaitTrigger(ctx);                       // 触发体完成；虚拟时钟在任务期间不前进
+        DateTime triggerAt = ctx.Manual.Now;           // T
+
+        // 模拟任务执行耗时 D：真实场景中触发体完成后 last_run_at 被写为「完成时刻」= 触发时刻 + D。
+        TimeSpan duration = TimeSpan.FromMinutes(5);
+        ctx.Host.Settings.Set("upload.scheduled.last_run_at", triggerAt.Add(duration).ToString("O"));
+
+        // 核心断言：UI 显示 = 定时器实际触发时刻（触发时刻+间隔），绝不能是 完成时刻+间隔。
+        DateTime? displayed = ctx.Scheduler.NextRun;
+        Assert.Equal(triggerAt.AddMinutes(60), displayed,
+            "任务有耗时时，NextRun 必须仍等于 触发时刻+间隔（实际定时器触发点），而非 完成时刻+间隔");
+
+        // 实际触发验证：把时钟推进到 UI 显示的时刻，定时器必须在此刻真实触发（产生新的触发体）。
+        Task? before = ctx.Scheduler.RunningTrigger;
+        ctx.Manual.Advance(TimeSpan.FromMinutes(60)); // 推进到 触发时刻+间隔
+        Assert.False(ReferenceEquals(before, ctx.Scheduler.RunningTrigger),
+            "定时器应在 UI 显示的时刻（触发时刻+间隔）实际触发");
+        await AwaitTrigger(ctx);
+        ctx.Scheduler.Stop();
+    }
+
+    /// <summary>
+    /// 停止生命周期：启动后 NextRun 有值（进程内已排定的触发时刻）；调用 Stop() 后 NextRun 必须返回
+    /// null——停止后不再有任何触发，不得再向界面显示"下次扫描"时间。
+    /// </summary>
+    [Test]
+    public async Task Stop_ClearsNextRun_ReturnsNull()
+    {
+        SchedTestContext ctx = await CreateContextAsync("stop", interval: 60);
+        ctx.Scheduler.Start();
+        Assert.NotNull(ctx.Scheduler.NextRun, "启动后 NextRun 应有值（进程内已排定的触发时刻）");
+
+        ctx.Scheduler.Stop();
+        Assert.Null(ctx.Scheduler.NextRun, "Stop 后 NextRun 必须返回 null（停止后不再有下次触发）");
     }
 }
