@@ -243,6 +243,39 @@
   <!-- 导航项
        默认：浅灰蓝文字；悬停：加亮底色；选中：深蓝底色 + 左侧蓝色指示条 + 白色粗体。 -->
 
+  <!-- 内容卡片
+       白色表面 + 浅边框 + 圆角 8：工作台统计卡、各页内容区统一外观。 -->
+
+  <Style x:Key="CardBorderStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
+    <Setter Property="CornerRadius" Value="8"/>
+    <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+  </Style>
+
+  <!-- 统计卡数字/标签 -->
+
+  <Style x:Key="StatNumberTextStyle" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="26"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+  </Style>
+
+  <Style x:Key="StatLabelTextStyle" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
+    <Setter Property="Margin" Value="0,4,0,0"/>
+  </Style>
+
+  <!-- 只读等宽文本（端口检测结果、日志路径等诊断信息） -->
+
+  <Style x:Key="MonoTextStyle" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Foreground" Value="{StaticResource TextBodyBrush}"/>
+  </Style>
+
   <Style x:Key="NavItemStyle" TargetType="RadioButton">
     <Setter Property="Foreground" Value="{StaticResource SidebarNavTextBrush}"/>
     <Setter Property="FontSize" Value="13"/>

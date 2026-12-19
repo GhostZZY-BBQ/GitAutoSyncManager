@@ -7,4 +7,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- 测试工程访问 internal 成员（如 SyncEngine.BuildCommitMessage 的安全回退验证） -->
+    <InternalsVisibleTo Include="GasM.Tests" />
+  </ItemGroup>
+
 </Project>

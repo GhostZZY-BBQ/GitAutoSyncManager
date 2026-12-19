@@ -31,6 +31,9 @@ public sealed class RepoSession : IDisposable
     public void Resume() => Engine.Resume();
     public Task SyncNowAsync(CancellationToken ct = default) => Engine.SyncNowAsync(ct);
 
+    /// <summary>本地计算的推送积压（领先提交数，不联网）；无推送目标或失败时返回 null。</summary>
+    public Task<int?> GetLocalAheadCountAsync(CancellationToken ct = default) => Engine.GetLocalAheadCountAsync(ct);
+
     public void Dispose()
     {
         if (_disposed) return;

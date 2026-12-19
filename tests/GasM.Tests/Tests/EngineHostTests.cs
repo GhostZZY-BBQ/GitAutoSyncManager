@@ -215,4 +215,42 @@ public sealed class EngineHostTests : IDisposable
         Assert.True(threw, "重复路径应抛出 DuplicateRepoException");
         Assert.Equal(1, host.Sessions.Count);
     }
+
+    [Test]
+    public async Task Settings_AccessibleAndPersistAcrossRestart_ViaHost()
+    {
+        var host = await EngineHost.OpenAsync(Path.Combine(_root, "settings.db"));
+        _disposables.Add(host);
+
+        host.Settings.Set("ui.lastPage", "dashboard");
+        Assert.Equal("dashboard", host.Settings.Get("ui.lastPage"));
+        Assert.Equal("fallback", host.Settings.Get("ui.notThere", "fallback"));
+        Assert.Null(host.Settings.Get("ui.notThere"));
+
+        string dbPath = Path.Combine(_root, "settings.db");
+        host.Stop();
+
+        using (var db2 = Database.Open(dbPath))
+            Assert.Equal("dashboard", db2.Settings.Get("ui.lastPage"), "设置必须持久化到数据库");
+
+        bool threw = false;
+        try { _ = host.Settings; }
+        catch (InvalidOperationException) { threw = true; }
+        Assert.True(threw, "Stop 后主机应拒绝设置访问");
+    }
+
+    [Test]
+    public async Task GetPushBacklog_NullWhenNoSession_ReadsLocalAheadWhenSessionExists()
+    {
+        var host = await EngineHost.OpenAsync(Path.Combine(_root, "backlog.db"));
+        _disposables.Add(host);
+
+        Assert.Null(await host.GetPushBacklogAsync(9999), "不存在的仓库应返回 null 且不抛异常");
+
+        string work = await CreateGitRepoAsync("backlog");
+        RepoSession session = await host.AddRepoAsync(NewRepo(work, "backlog"));
+
+        // 仓库无远程 → 无推送目标 → null（本地领先数只在有推送目标时有意义）
+        Assert.Null(await host.GetPushBacklogAsync(session.Repo.Id));
+    }
 }

@@ -291,4 +291,76 @@ public sealed class SyncEngineTests : IDisposable
         Assert.True(HasHistory(s, HistoryKind.Conflict));
         Assert.Equal(s.InitialHead, await HeadAsync(s)); // 分叉时不自动提交，等待人工处理
     }
+
+    // ---------- 提交消息：自动/手动区分 + 安全回退 ----------
+
+    [Test]
+    public async Task Engine_SyncNow_CommitMessageMarkedAsManual()
+    {
+        var s = await SetupRepoAsync(autoPush: false, withRemote: false);
+        await s.Engine.StartAsync();
+        await File.WriteAllTextAsync(Path.Combine(s.Work, "manual.txt"), "manual trigger");
+
+        await s.Engine.SyncNowAsync(); // 用户「立即同步」→ 手动触发
+
+        Assert.True(await HeadMoved(s), "立即同步应完成提交");
+        List<HistoryEvent> commits = s.Db.History.Query(s.RepoId, HistoryKind.Commit, 5);
+        Assert.NotEmpty(commits);
+        Assert.Contains("手动同步", commits[0].Message, "立即同步产生的提交必须与自动提交区分");
+    }
+
+    [Test]
+    public async Task Engine_AutoCommit_CommitMessageMarkedAsAuto()
+    {
+        var s = await SetupRepoAsync(autoPush: false, withRemote: false);
+        await s.Engine.StartAsync();
+        await File.WriteAllTextAsync(Path.Combine(s.Work, "auto.txt"), "auto trigger");
+        await DriveAsync(s, async () => s.Engine.State == RepoState.Watching && await HeadMoved(s));
+
+        List<HistoryEvent> commits = s.Db.History.Query(s.RepoId, HistoryKind.Commit, 5);
+        Assert.NotEmpty(commits);
+        Assert.Contains("自动同步", commits[0].Message);
+        Assert.Contains("1 个文件变更", commits[0].Message);
+    }
+
+    [Test]
+    public void Engine_BuildCommitMessage_NeverEmpty_UsesPrefixes_AndFallbackIsSafe()
+    {
+        // 常规路径：前缀区分自动/手动，且包含文件数
+        string auto = SyncEngine.BuildCommitMessage(3, manualTrigger: false);
+        Assert.Contains("自动同步", auto);
+        Assert.Contains("3", auto);
+        string manual = SyncEngine.BuildCommitMessage(3, manualTrigger: true);
+        Assert.Contains("手动同步", manual);
+
+        // 边界输入绝不产生空消息（安全回退保证：生成失败时回退到非空默认摘要）
+        foreach (int count in new[] { 0, -1, int.MinValue, int.MaxValue })
+        {
+            Assert.NotEmpty(SyncEngine.BuildCommitMessage(count, manualTrigger: false));
+            Assert.NotEmpty(SyncEngine.BuildCommitMessage(count, manualTrigger: true));
+        }
+        Assert.NotEmpty(SyncEngine.FallbackCommitMessage);
+    }
+
+    [Test]
+    public async Task Engine_GetLocalAheadCount_UsesLocalRemoteTrackingRef_NoTransport()
+    {
+        // 不启动引擎（避免 FSW 周期干扰）：纯本地 git 读取，无网络/无传输层
+        var s = await SetupRepoAsync(autoPush: false, withRemote: false);
+        string bare = Path.Combine(_root, "bare-ahead.git");
+        Assert.True((await Run(s.Git, s.Work, "init", "--bare", "-q", "-b", "main", bare)).Success);
+        Assert.True((await Run(s.Git, s.Work, "remote", "add", "origin", bare)).Success);
+        // 直接写入远程跟踪引用（plumbing 命令，不经传输层）：远程停在 seed 提交
+        Assert.True((await Run(s.Git, s.Work,
+            "update-ref", "refs/remotes/origin/main", s.InitialHead)).Success);
+
+        Assert.Equal(0, await s.Engine.GetLocalAheadCountAsync());
+
+        // 本地追加一个提交 → 领先 1
+        await File.WriteAllTextAsync(Path.Combine(s.Work, "ahead.txt"), "x");
+        Assert.True((await Run(s.Git, s.Work, "add", "-A")).Success);
+        Assert.True((await Run(s.Git, s.Work, "-c", "user.name=Test", "-c", "user.email=test@local",
+            "commit", "-q", "-m", "ahead")).Success);
+        Assert.Equal(1, await s.Engine.GetLocalAheadCountAsync());
+    }
 }

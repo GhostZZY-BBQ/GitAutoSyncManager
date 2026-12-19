@@ -39,10 +39,47 @@ public sealed class RepoRow : INotifyPropertyChanged
     public bool AutoPush => _repo.AutoPush;
     public bool Enabled => _repo.Enabled;
 
+    // ---------- 未推送计数（本地计算，不联网） ----------
+
+    private int? _aheadCount;
+
+    /// <summary>本地领先远端的提交数；null=无推送目标或计算失败，0 或正数=真实计数。</summary>
+    public int? AheadCount => _aheadCount;
+
+    /// <summary>有未推送提交时显示"未推送 N"，否则空字符串。</summary>
+    public string AheadText => _aheadCount is int n && n > 0 ? $"未推送 {n}" : "";
+
+    /// <summary>是否显示未推送徽标（AheadText 非空）。</summary>
+    public bool HasAhead => _aheadCount is int n && n > 0;
+
+    // ---------- 最后错误（RepoInfo.LastError，持久化于数据库） ----------
+
+    /// <summary>最后一次错误文本（引擎写入，可能为 null/空）。</summary>
+    public string LastErrorText => string.IsNullOrWhiteSpace(_repo.LastError) ? "" : _repo.LastError!;
+
+    /// <summary>是否显示错误行（LastErrorText 非空）。</summary>
+    public bool HasError => !string.IsNullOrWhiteSpace(_repo.LastError);
+
     /// <summary>有运行中会话时才可"立即同步"。</summary>
     public bool CanSync => _host.Get(RepoId) != null;
 
     public string PauseResumeText => State == RepoState.Paused ? "恢复" : "暂停";
+
+    /// <summary>
+    /// 异步刷新未推送计数（EngineHost.GetPushBacklogAsync：本地 git 计算，不联网）。
+    /// 宿主已停止、会话不存在或计算失败时保持旧值，不抛异常。
+    /// 必须在 UI 线程调用（await 续体回到调用方上下文，直接更新绑定属性）。
+    /// </summary>
+    public async Task RefreshAheadAsync()
+    {
+        int? ahead;
+        try { ahead = await _host.GetPushBacklogAsync(RepoId); }
+        catch { return; } // 宿主已停止
+        _aheadCount = ahead;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AheadCount)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AheadText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasAhead)));
+    }
 
     /// <summary>重读数据库记录并刷新全部绑定（引擎状态变化/设置更新后调用）。仓库已移除或宿主已停止时静默返回。</summary>
     public void Refresh()

@@ -185,6 +185,26 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
         return _db.History.Query(repoId, null, limit, beforeId);
     }
 
+    /// <summary>全局设置键值存储（UI 设置页读写；停止后抛 InvalidOperationException）。</summary>
+    public SettingsRepository Settings
+    {
+        get
+        {
+            EnsureNotStopped();
+            return _db.Settings;
+        }
+    }
+
+    /// <summary>数据库文件路径（UI 诊断展示；停止后仍可读）。</summary>
+    public string DatabasePath => _db.FileName;
+
+    /// <summary>
+    /// 指定仓库的推送积压（本地计算的领先提交数，不联网）。
+    /// 仓库不存在、会话已停止、无推送目标或计算失败时返回 null，不抛异常。
+    /// </summary>
+    public Task<int?> GetPushBacklogAsync(long repoId)
+        => Get(repoId)?.GetLocalAheadCountAsync() ?? Task.FromResult<int?>(null);
+
     /// <summary>停止主机：所有引擎 Stop+Dispose → 数据库关闭。幂等；之后所有操作抛 InvalidOperationException。</summary>
     public void Stop()
     {

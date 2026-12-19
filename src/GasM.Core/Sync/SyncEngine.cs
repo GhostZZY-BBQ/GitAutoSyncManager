@@ -180,7 +180,7 @@ public sealed class SyncEngine : IDisposable
             {
                 try
                 {
-                    await RunCycleCoreAsync(ct);
+                    await RunCycleCoreAsync(ct, manualTrigger: true);
                 }
                 finally
                 {
@@ -190,6 +190,44 @@ public sealed class SyncEngine : IDisposable
             }
             Interlocked.Exchange(ref _rerunRequested, 1);
             await Task.Delay(25, ct);
+        }
+    }
+
+    /// <summary>
+    /// 本地计算的推送积压（领先提交数；不联网，基于本地远程跟踪引用）。
+    /// 无推送目标（无上游且无 origin）或计算失败时返回 null。
+    /// </summary>
+    public async Task<int?> GetLocalAheadCountAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            (string? Remote, string? Branch) target = await ResolvePushTargetAsync(ct);
+            if (target.Remote == null || target.Branch == null) return null;
+            AheadBehind ab = await _git.AheadBehindAsync(target.Remote, target.Branch, ct);
+            return ab.IsValid ? ab.Ahead : null;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
+    }
+
+    /// <summary>提交消息的安全回退摘要：消息生成失败时使用，保证提交消息永不为空。</summary>
+    internal const string FallbackCommitMessage = "自动同步：文件更新";
+
+    /// <summary>
+    /// 构建提交消息：前缀区分自动（文件系统事件驱动）与手动（「立即同步」）触发。
+    /// 安全保证：任何情况下都返回非空字符串；生成失败时回退到 <see cref="FallbackCommitMessage"/>。
+    /// </summary>
+    internal static string BuildCommitMessage(int fileCount, bool manualTrigger)
+    {
+        try
+        {
+            string prefix = manualTrigger ? "手动同步" : "自动同步";
+            string message = $"{prefix}：{fileCount} 个文件变更（{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC）";
+            return string.IsNullOrWhiteSpace(message) ? FallbackCommitMessage : message.Trim();
+        }
+        catch
+        {
+            return FallbackCommitMessage;
         }
     }
 
@@ -260,7 +298,7 @@ public sealed class SyncEngine : IDisposable
 
     // ---------- 决策周期 ----------
 
-    private async Task RunCycleCoreAsync(CancellationToken ct)
+    private async Task RunCycleCoreAsync(CancellationToken ct, bool manualTrigger = false)
     {
         // 不跑周期的情形：Idle/Conflict/Error 为硬终态；_pauseTerminal（用户暂停/凭据失败/密钥阻断）
         // 需用户 Resume。软暂停（暂存让路）不在此列——周期必须继续，以便暂存清空后自动恢复。
@@ -304,7 +342,7 @@ public sealed class SyncEngine : IDisposable
             case SyncAction.CommitAndPush:
             case SyncAction.CommitOnly:
                 await ExecuteCommitAsync(candidates, action == SyncAction.CommitAndPush,
-                    target.Remote, target.Branch, ct);
+                    target.Remote, target.Branch, ct, manualTrigger);
                 break;
 
             case SyncAction.PushBacklog:
@@ -436,17 +474,19 @@ public sealed class SyncEngine : IDisposable
     // ---------- 动作执行 ----------
 
     private async Task ExecuteCommitAsync(
-        List<string> candidates, bool doPush, string? pushRemote, string? pushBranch, CancellationToken ct)
+        List<string> candidates, bool doPush, string? pushRemote, string? pushBranch, CancellationToken ct,
+        bool manualTrigger = false)
     {
         SetState(RepoState.Committing);
-        string message =
-            $"自动同步：{candidates.Count} 个文件变更（{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC）";
+        string message = BuildCommitMessage(candidates.Count, manualTrigger);
 
         GitCommitOutcome outcome = await _git.CommitIsolatedAsync(candidates, message, ct);
         switch (outcome.Kind)
         {
             case CommitOutcomeKind.Success:
-                Log(HistoryKind.Commit, outcome.Message,
+                // 历史 Message = 提交消息本身（前缀区分自动/手动触发），outcome 原始消息转入 Detail
+                Log(HistoryKind.Commit, message,
+                    detail: outcome.Message,
                     filesJson: JsonSerializer.Serialize(candidates));
                 await SyncIndexAfterCommitAsync(outcome.CommitOid, candidates, ct);
                 if (doPush)
