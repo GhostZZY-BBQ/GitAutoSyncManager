@@ -122,11 +122,22 @@ public partial class GitignoreOptimizeDialog : Window
         try
         {
             var result = await GitignoreOptimizer.ApplyAsync(plan.RepoPath, plan);
-            MessageBox.Show(this, result.Summary, ".gitignore 优化完成",
-                MessageBoxButton.OK,
-                result.Written ? MessageBoxImage.Information : MessageBoxImage.Warning);
-            DialogResult = true;
-            Close();
+            if (result.Written)
+            {
+                // 真正写入并保留：报告成功并关闭。
+                MessageBox.Show(this, result.Summary, ".gitignore 优化完成",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                DialogResult = true;
+                Close();
+            }
+            else
+            {
+                // 未应用成功（外部修改中止 / 验证失败回滚）：绝不报告成功。
+                // 保持对话框打开，让用户查看原因并自行处理。
+                MessageBox.Show(this, result.Summary, ".gitignore 未应用",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                ApplyButton.IsEnabled = true;
+            }
         }
         catch (System.Exception ex)
         {

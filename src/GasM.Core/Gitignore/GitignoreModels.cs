@@ -76,17 +76,42 @@ public sealed class GitignoreOptimizationPlan
 /// <param name="MatchedRule">匹配到的规则原文。</param>
 public sealed record GitignoreTrackedImpact(string Path, string MatchedRule);
 
+/// <summary>单条新增规则的 git check-ignore 验证状态（三态）。</summary>
+public enum GitignoreRuleVerificationStatus
+{
+    /// <summary>验证成功：git check-ignore 确认该规则的样本路径已被忽略。</summary>
+    Verified,
+    /// <summary>验证失败：样本路径未被忽略或 check-ignore 执行失败。应用时将触发回滚，不报告成功。</summary>
+    Failed,
+    /// <summary>未验证：无法可靠生成样本路径（复杂 glob / 否定规则）。不计入"验证通过"。</summary>
+    Unverified,
+}
+
+/// <summary>单条新增规则的验证结果。</summary>
+/// <param name="Rule">规则原文。</param>
+/// <param name="SamplePath">用于验证的样本路径（未验证时为 null）。</param>
+/// <param name="Status">验证状态。</param>
+/// <param name="Detail">失败/未验证时的说明（诊断用，成功时为空字符串）。</param>
+public sealed record GitignoreRuleVerification(
+    string Rule, string? SamplePath, GitignoreRuleVerificationStatus Status, string Detail);
+
 /// <summary>应用 + 验证结果。</summary>
 public sealed class GitignoreApplyResult
 {
-    /// <summary>是否实际写入了新 .gitignore（无新增时为 false，未触碰文件）。</summary>
+    /// <summary>是否实际写入了新 .gitignore 并保留（无新增、外部修改中止或验证失败回滚时为 false）。</summary>
     public required bool Written { get; init; }
 
-    /// <summary>应用前的备份文件完整路径（仅在写盘时非 null）。</summary>
+    /// <summary>是否发生了写入但因验证失败而回滚（恢复原文件或清理本次新建文件；备份保留）。</summary>
+    public bool RolledBack { get; init; }
+
+    /// <summary>是否因预览生成后 .gitignore 被外部修改/删除/新建而中止（未写盘、未备份）。</summary>
+    public bool AbortedByExternalChange { get; init; }
+
+    /// <summary>应用前的备份文件完整路径（仅在写盘时非 null；回滚后仍保留）。</summary>
     public string? BackupPath { get; init; }
 
-    /// <summary>git check-ignore 验证：拟新增规则对样本路径生效的判定（路径 → 是否被忽略）。</summary>
-    public required IReadOnlyDictionary<string, bool> Verification { get; init; }
+    /// <summary>逐条规则的 git check-ignore 验证结果（验证成功/失败/未验证三态）。</summary>
+    public required IReadOnlyList<GitignoreRuleVerification> Verification { get; init; }
 
     /// <summary>会被新规则匹配、但仍被跟踪的文件（仅提示，绝不自动取消跟踪）。</summary>
     public required IReadOnlyList<GitignoreTrackedImpact> TrackedImpacts { get; init; }

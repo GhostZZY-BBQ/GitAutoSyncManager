@@ -135,9 +135,11 @@ public sealed class GitignoreRealGitTests : IDisposable
         foreach (var a in plan.Additions)
             Assert.Contains(a.Rule, written);
 
-        // git check-ignore 验证：至少一个规则样本生效
+        // git check-ignore 验证：至少一个规则样本经真实 git 验证生效（Verified）
         Assert.NotEmpty(result.Verification);
-        Assert.True(result.Verification.Values.Any(v => v), "至少一个规则样本应经 git check-ignore 验证生效");
+        Assert.True(
+            result.Verification.Any(v => v.Status == GitignoreRuleVerificationStatus.Verified),
+            "至少一个规则样本应经 git check-ignore 验证生效");
 
         Assert.True(Directory.Exists(backupDir));
     }
@@ -208,5 +210,205 @@ public sealed class GitignoreRealGitTests : IDisposable
         var result = await GitignoreOptimizer.ApplyAsync(repo, plan);
         Assert.False(result.Written);
         Assert.Null(result.BackupPath);
+    }
+
+    // ==================== 问题1：已跟踪文件影响分析只报告"新增"影响 ====================
+
+    [Test]
+    public async Task TrackedImpact_OnlyReportsNewlyIgnored_FilesAlreadyIgnoredByOriginalNotReported()
+    {
+        // 先提交 app.log / MyProject.user / proj.csproj（无 .gitignore，均被跟踪），
+        // 再写入原有规则 *.log → app.log 成为"原有规则下已被忽略"的文件。
+        string repo = await InitRepoWithCommit("impact-newly",
+            ("app.log", "log\n"), ("MyProject.user", "u\n"), ("proj.csproj", "<Project/>"));
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), "*.log\n");
+
+        var plan = GitignoreOptimizer.Plan(repo);
+        Assert.True(plan.Additions.Any(a => a.Rule == "*.user"), "dotnet 模板应新增 *.user");
+
+        var impacts = await GitignoreOptimizer.AnalyzeTrackedAsync(repo, plan);
+        var paths = impacts.Select(i => i.Path).ToList();
+
+        // MyProject.user：原有规则不忽略、新规则 *.user 新增忽略 → 应报告
+        Assert.True(paths.Contains("MyProject.user"), "被新规则新增忽略的文件应被报告");
+        // app.log：原有规则 *.log 下本就已被忽略 → 不得误报为新增影响
+        Assert.False(paths.Contains("app.log"), "原本已被忽略的文件不得被误报为新增影响");
+    }
+
+    [Test]
+    public async Task TrackedImpact_NegationRuleInOriginal_NoFalseReport()
+    {
+        // 原有规则：忽略 *.log 但用否定规则重新包含 important.log。
+        string repo = await InitRepoWithCommit("impact-negation",
+            ("debug.log", "d\n"), ("important.log", "i\n"), ("proj.csproj", "<Project/>"));
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), "*.log\n!important.log\n");
+
+        var plan = GitignoreOptimizer.Plan(repo);
+        var impacts = await GitignoreOptimizer.AnalyzeTrackedAsync(repo, plan);
+        var paths = impacts.Select(i => i.Path).ToList();
+
+        // debug.log：原有规则下已被忽略 → 不应被报告
+        Assert.False(paths.Contains("debug.log"), "debug.log 原本已被忽略，不应被报告为新增影响");
+        // important.log：被否定规则重新包含（前后均不被忽略）→ 不应被报告
+        Assert.False(paths.Contains("important.log"), "important.log 被否定规则重新包含（未被忽略），不应被报告");
+    }
+
+    // ==================== 问题2：应用前防覆盖外部修改 ====================
+
+    [Test]
+    public async Task Apply_ExternalChangeAfterPreview_AbortsAndDoesNotOverwrite()
+    {
+        string repo = await InitRepoWithCommit("external-mod", ("a.txt", "a\n"));
+        string original = "# user rules\nsecret.txt\n";
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), original);
+
+        var plan = GitignoreOptimizer.Plan(repo);   // 生成预览时快照原内容
+        Assert.Equal(original, plan.OriginalContent);
+
+        // 预览生成后，外部修改了 .gitignore
+        string external = original + "# added externally\n";
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), external);
+
+        string backupDir = Path.Combine(_instanceRoot, "backups-ext1");
+        var result = await GitignoreOptimizer.ApplyAsync(repo, plan, backupDirectory: backupDir);
+
+        // 中止：不写盘、不备份、不覆盖外部修改
+        Assert.False(result.Written);
+        Assert.True(result.AbortedByExternalChange);
+        Assert.False(result.RolledBack);
+        Assert.Null(result.BackupPath);
+        Assert.Equal(external, await File.ReadAllTextAsync(Path.Combine(repo, ".gitignore")));
+        Assert.Contains("中止", result.Summary);
+    }
+
+    [Test]
+    public async Task Apply_OriginalDeletedExternally_Aborts()
+    {
+        string repo = await InitRepoWithCommit("external-del", ("a.txt", "a\n"));
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), "rule\n");
+
+        var plan = GitignoreOptimizer.Plan(repo);
+        Assert.True(plan.HadOriginal);
+
+        File.Delete(Path.Combine(repo, ".gitignore"));   // 外部删除
+
+        var result = await GitignoreOptimizer.ApplyAsync(repo, plan,
+            backupDirectory: Path.Combine(_instanceRoot, "backups-ext2"));
+
+        Assert.False(result.Written);
+        Assert.True(result.AbortedByExternalChange);
+        Assert.False(File.Exists(Path.Combine(repo, ".gitignore")));
+    }
+
+    // ==================== 问题3：验证失败不得报成功 + 三态区分 ====================
+
+    [Test]
+    public async Task Apply_VerificationFailure_RestoresOriginalAndKeepsBackup()
+    {
+        string repo = await InitRepoWithCommit("vf-restore", ("a.txt", "a\n"));
+        string original = "# user\nkeep.txt\n";
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), original);
+
+        // 手工构造计划：*.tmp 后紧跟否定规则 !__gasM_probe__.tmp（末条命中生效），
+        // 使 *.tmp 的验证样本 __gasM_probe__.tmp 被重新包含 → git check-ignore 验证失败。
+        var plan = new GitignoreOptimizationPlan
+        {
+            RepoPath = repo,
+            HadOriginal = true,
+            OriginalContent = original,
+            OptimizedContent = original + "\n# T\n*.tmp\n!__gasM_probe__.tmp\n",
+            SelectedTemplates = Array.Empty<GitignoreTemplate>(),
+            RejectedDangerousRules = Array.Empty<string>(),
+            Additions = new[]
+            {
+                new GitignoreRuleChange("T", "*.tmp"),
+                new GitignoreRuleChange("T", "!__gasM_probe__.tmp"),
+            },
+            AlreadyPresentCount = 0,
+        };
+
+        string backupDir = Path.Combine(_instanceRoot, "backups-vf1");
+        var result = await GitignoreOptimizer.ApplyAsync(repo, plan, backupDirectory: backupDir);
+
+        // 验证失败 → 不得报告成功；回滚恢复原文件；备份保留
+        Assert.False(result.Written);
+        Assert.True(result.RolledBack);
+        Assert.NotNull(result.BackupPath);
+        Assert.True(File.Exists(result.BackupPath!));
+        Assert.Equal(original, await File.ReadAllTextAsync(result.BackupPath!));
+        Assert.Equal(original, await File.ReadAllTextAsync(Path.Combine(repo, ".gitignore")));
+        // 三态：*.tmp 验证失败，否定规则未验证
+        var tmpV = result.Verification.Single(v => v.Rule == "*.tmp");
+        Assert.Equal(GitignoreRuleVerificationStatus.Failed, tmpV.Status);
+        var negV = result.Verification.Single(v => v.Rule == "!__gasM_probe__.tmp");
+        Assert.Equal(GitignoreRuleVerificationStatus.Unverified, negV.Status);
+        Assert.Contains("回滚", result.Summary);
+    }
+
+    [Test]
+    public async Task Apply_VerificationFailure_NoOriginal_DeletesCreatedFile()
+    {
+        string repo = await InitRepoWithCommit("vf-delete", ("a.txt", "a\n"));
+        // 无原 .gitignore
+
+        var plan = new GitignoreOptimizationPlan
+        {
+            RepoPath = repo,
+            HadOriginal = false,
+            OriginalContent = string.Empty,
+            OptimizedContent = "# T\n*.tmp\n!__gasM_probe__.tmp\n",
+            SelectedTemplates = Array.Empty<GitignoreTemplate>(),
+            RejectedDangerousRules = Array.Empty<string>(),
+            Additions = new[]
+            {
+                new GitignoreRuleChange("T", "*.tmp"),
+                new GitignoreRuleChange("T", "!__gasM_probe__.tmp"),
+            },
+            AlreadyPresentCount = 0,
+        };
+
+        var result = await GitignoreOptimizer.ApplyAsync(repo, plan,
+            backupDirectory: Path.Combine(_instanceRoot, "backups-vf2"));
+
+        // 原文件不存在 → 验证失败后清理本次新建的文件；无备份
+        Assert.False(result.Written);
+        Assert.True(result.RolledBack);
+        Assert.Null(result.BackupPath);
+        Assert.False(File.Exists(Path.Combine(repo, ".gitignore")));
+    }
+
+    [Test]
+    public async Task Apply_UnverifiableRule_MarkedUnverified_NotCountedAsVerified()
+    {
+        string repo = await InitRepoWithCommit("vf-unverified", ("a.txt", "a\n"));
+
+        // bin/ 可生成样本、应验证通过；foo/*/bar 为复杂 glob 无法生成样本 → 未验证（不计入通过）。
+        var plan = new GitignoreOptimizationPlan
+        {
+            RepoPath = repo,
+            HadOriginal = false,
+            OriginalContent = string.Empty,
+            OptimizedContent = "# T\nbin/\nfoo/*/bar\n",
+            SelectedTemplates = Array.Empty<GitignoreTemplate>(),
+            RejectedDangerousRules = Array.Empty<string>(),
+            Additions = new[]
+            {
+                new GitignoreRuleChange("T", "bin/"),
+                new GitignoreRuleChange("T", "foo/*/bar"),
+            },
+            AlreadyPresentCount = 0,
+        };
+
+        var result = await GitignoreOptimizer.ApplyAsync(repo, plan,
+            backupDirectory: Path.Combine(_instanceRoot, "backups-vf3"));
+
+        // 无失败规则 → 不回滚、写入成功；但未验证规则不被计为"验证通过"
+        Assert.True(result.Written);
+        Assert.False(result.RolledBack);
+        var binV = result.Verification.Single(v => v.Rule == "bin/");
+        Assert.Equal(GitignoreRuleVerificationStatus.Verified, binV.Status);
+        var globV = result.Verification.Single(v => v.Rule == "foo/*/bar");
+        Assert.Equal(GitignoreRuleVerificationStatus.Unverified, globV.Status);
+        Assert.Contains("未验证", result.Summary);
     }
 }

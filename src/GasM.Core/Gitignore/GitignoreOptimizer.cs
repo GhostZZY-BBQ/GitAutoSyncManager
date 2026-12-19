@@ -117,9 +117,10 @@ public static class GitignoreOptimizer
     // ============================ 已跟踪文件影响 ============================
 
     /// <summary>
-    /// 列出"已被 git 跟踪、但会命中新规则"的文件（仅提示）。
-    /// 用应用内 <see cref="ExclusionRules"/>（与 git 末条命中生效语义一致）+ git ls-files 计算，
-    /// 不写盘、不取消跟踪。
+    /// 列出"已被 git 跟踪、且因本次新增规则而从'不忽略'变为'忽略'"的文件（仅提示）。
+    /// 用应用内 <see cref="ExclusionRules"/>（与 git 末条命中生效语义一致，正确处理原有规则与 ! 否定）
+    /// + git ls-files 计算，不写盘、不取消跟踪。
+    /// 关键：只报告"本次新增规则导致新被忽略"的文件——原有规则下本就已被忽略的文件不会被误报。
     /// </summary>
     public static async Task<IReadOnlyList<GitignoreTrackedImpact>> AnalyzeTrackedAsync(
         string repoPath, GitignoreOptimizationPlan plan, GitRepo? git = null, CancellationToken ct = default)
@@ -129,7 +130,12 @@ public static class GitignoreOptimizer
         if (tracked.Count == 0)
             return Array.Empty<GitignoreTrackedImpact>();
 
-        // 组合规则集：原有 + 新增（判定"是否会被忽略"，末条命中生效）
+        // 原有规则集：判定"本次优化之前是否已被忽略"（含原有规则与 ! 否定，末条命中生效）
+        var oldRules = new ExclusionRules();
+        foreach (var line in SplitLines(plan.OriginalContent))
+            oldRules.AddPattern(line);
+
+        // 组合规则集：原有 + 新增（判定"应用之后是否被忽略"）
         var combined = new ExclusionRules();
         foreach (var line in SplitLines(plan.OriginalContent))
             combined.AddPattern(line);
@@ -150,7 +156,12 @@ public static class GitignoreOptimizer
         var impacts = new List<GitignoreTrackedImpact>();
         foreach (var file in tracked)
         {
-            if (!combined.IsExcluded(file))
+            bool ignoredBefore = oldRules.IsExcluded(file);
+            bool ignoredAfter = combined.IsExcluded(file);
+            // 只报告"从'不忽略'变为'忽略'"的文件：
+            //  - 原本就已被忽略（ignoredBefore=true，含 ! 否定使其重新包含后又被忽略等情形）→ 不误报；
+            //  - 应用后仍不被忽略（ignoredAfter=false）→ 无影响。
+            if (!ignoredAfter || ignoredBefore)
                 continue;
             string matched = "(组合规则)";
             foreach (var (rule, er) in singleMatchers)
@@ -183,9 +194,28 @@ public static class GitignoreOptimizer
             {
                 Written = false,
                 BackupPath = null,
-                Verification = new Dictionary<string, bool>(),
+                Verification = Array.Empty<GitignoreRuleVerification>(),
                 TrackedImpacts = impacts,
                 Summary = "没有可新增的规则：.gitignore 已覆盖全部建议规则。",
+            };
+        }
+
+        // 0) 防覆盖外部修改：写盘前重读当前文件，与预览快照（原内容 + 存在性）比对。
+        //    若 .gitignore 在生成预览之后被外部修改/删除/新建，立即中止写入，绝不覆盖用户新内容。
+        bool currentExists = File.Exists(gitignorePath);
+        string currentContent = currentExists ? File.ReadAllText(gitignorePath) : string.Empty;
+        if (currentExists != plan.HadOriginal || currentContent != plan.OriginalContent)
+        {
+            return new GitignoreApplyResult
+            {
+                Written = false,
+                AbortedByExternalChange = true,
+                BackupPath = null,
+                Verification = Array.Empty<GitignoreRuleVerification>(),
+                TrackedImpacts = Array.Empty<GitignoreTrackedImpact>(),
+                Summary = ".gitignore 在生成预览之后被外部修改（或存在状态发生变化），" +
+                          "为避免覆盖你的新内容已中止写入，未做任何备份。" +
+                          "请关闭本对话框、重新打开以重新生成预览并检查后再应用。",
             };
         }
 
@@ -202,27 +232,80 @@ public static class GitignoreOptimizer
         // 2) 写入合并结果（UTF-8 无 BOM）
         await File.WriteAllTextAsync(gitignorePath, plan.OptimizedContent, Utf8NoBom, ct);
 
-        // 3) git check-ignore 验证：对每条新增规则生成样本路径，确认其生效
-        var verification = new Dictionary<string, bool>();
+        // 3) git check-ignore 验证：对每条新增规则生成样本路径，确认其生效。三态：
+        //    Verified（样本被忽略）/ Failed（样本未被忽略或命令失败）/ Unverified（无法生成样本）。
+        var verification = new List<GitignoreRuleVerification>();
         foreach (var a in plan.Additions)
         {
             string? sample = SamplePathForRule(a.Rule);
-            if (sample == null) continue;
+            if (sample == null)
+            {
+                verification.Add(new GitignoreRuleVerification(a.Rule, null,
+                    GitignoreRuleVerificationStatus.Unverified,
+                    "无法可靠生成样本路径（复杂 glob 或否定规则），未执行验证，不计入验证通过。"));
+                continue;
+            }
             var res = await git.CheckIgnoreAsync(new[] { sample }, noIndex: false, ct);
-            verification[sample] = res.Ok && res.Ignored.Contains(sample);
+            if (res.Ok && res.Ignored.Contains(sample))
+            {
+                verification.Add(new GitignoreRuleVerification(a.Rule, sample,
+                    GitignoreRuleVerificationStatus.Verified, string.Empty));
+            }
+            else
+            {
+                string detail = !res.Ok
+                    ? "git check-ignore 执行失败：" + res.Error
+                    : "样本路径未被新规则忽略（可能被后续否定规则重新包含）。";
+                verification.Add(new GitignoreRuleVerification(a.Rule, sample,
+                    GitignoreRuleVerificationStatus.Failed, detail));
+            }
         }
 
-        // 4) 已跟踪文件影响（仅提示）
+        // 4) 任一规则验证失败：不得报告成功。尽可能回滚——
+        //    有原文件则从备份恢复；原文件不存在则清理本次新建的文件；备份始终保留。
+        if (verification.Any(v => v.Status == GitignoreRuleVerificationStatus.Failed))
+        {
+            bool restored = false;
+            try
+            {
+                if (backupPath != null)
+                    File.Copy(backupPath, gitignorePath, overwrite: true); // 恢复原文件
+                else
+                    File.Delete(gitignorePath);                            // 原文件不存在 → 清理本次新建
+                restored = true;
+            }
+            catch { /* 尽力而为；失败时由摘要提示用户手动处理 */ }
+
+            string failedRules = string.Join("、",
+                verification.Where(v => v.Status == GitignoreRuleVerificationStatus.Failed).Select(v => v.Rule));
+            string rollbackDesc = !restored
+                ? "但回滚失败，请手动处理"
+                : backupPath != null ? "，已恢复原 .gitignore" : "，已清理本次新建的 .gitignore";
+            string summary = $"验证失败（{failedRules}），为避免写入错误规则已回滚{rollbackDesc}" +
+                             (backupPath != null ? $"；备份保留在 {backupPath}" : string.Empty) +
+                             "。请检查规则后重试。";
+            return new GitignoreApplyResult
+            {
+                Written = false,
+                RolledBack = true,
+                BackupPath = backupPath,
+                Verification = verification,
+                TrackedImpacts = Array.Empty<GitignoreTrackedImpact>(),
+                Summary = summary,
+            };
+        }
+
+        // 5) 已跟踪文件影响（仅提示）
         var trackedImpacts = await AnalyzeTrackedAsync(repoPath, plan, git, ct);
 
-        string summary = BuildSummary(plan, backupPath, verification, trackedImpacts);
+        string okSummary = BuildSummary(plan, backupPath, verification, trackedImpacts);
         return new GitignoreApplyResult
         {
             Written = true,
             BackupPath = backupPath,
             Verification = verification,
             TrackedImpacts = trackedImpacts,
-            Summary = summary,
+            Summary = okSummary,
         };
     }
 
@@ -257,7 +340,7 @@ public static class GitignoreOptimizer
     }
 
     /// <summary>
-    /// 为一条规则生成用于 check-ignore 验证的样本路径；无法可靠生成时返回 null（跳过验证）。
+    /// 为一条规则生成用于 check-ignore 验证的样本路径；无法可靠生成时返回 null（标记为"未验证"）。
     /// 否定规则（重新包含）不验证。
     /// </summary>
     private static string? SamplePathForRule(string rule)
@@ -266,21 +349,25 @@ public static class GitignoreOptimizer
         string r = rule.Trim();
         if (r.Length == 0) return null;
 
+        // 纯扩展名规则 *.ext：唯一通配符是开头的 *，样本可可靠生成。
+        if (r.StartsWith("*."))
+            return "__gasM_probe__" + r[1..];
+
+        // 复杂 glob（含 *、?、[）：无法可靠生成匹配样本，标记为"未验证"（而非误报"验证失败"）。
+        // 必须先于目录规则判定：如 [Bb]in/ —— 字面样本 "[Bb]in/__gasM_probe__.txt" 并不匹配
+        // 字符类规则 [Bb]in（该规则只匹配 bin/Bin），若生成会误判失败并触发错误回滚。
+        if (r.Contains('*') || r.Contains('?') || r.Contains('['))
+            return null;
+
         if (r.EndsWith('/'))
             return r.TrimEnd('/') + "/__gasM_probe__.txt"; // 目录规则
-
-        if (r.StartsWith("*."))
-            return "__gasM_probe__" + r[1..];              // 纯扩展名 *.ext
-
-        if (r.Contains('*') || r.Contains('?') || r.Contains('['))
-            return null;                                   // 复杂 glob：跳过（验证为信息性）
 
         return r;                                          // 普通名/路径：直接作样本
     }
 
     private static string BuildSummary(
         GitignoreOptimizationPlan plan, string? backupPath,
-        IReadOnlyDictionary<string, bool> verification,
+        IReadOnlyList<GitignoreRuleVerification> verification,
         IReadOnlyList<GitignoreTrackedImpact> trackedImpacts)
     {
         var sb = new StringBuilder();
@@ -289,8 +376,11 @@ public static class GitignoreOptimizer
             sb.Append($"，跳过重复 {plan.AlreadyPresentCount} 条");
         if (verification.Count > 0)
         {
-            int ok = verification.Values.Count(v => v);
-            sb.Append($"；git check-ignore 验证 {ok}/{verification.Count} 个规则样本生效");
+            int ok = verification.Count(v => v.Status == GitignoreRuleVerificationStatus.Verified);
+            int unverified = verification.Count(v => v.Status == GitignoreRuleVerificationStatus.Unverified);
+            sb.Append($"；git check-ignore 验证通过 {ok}");
+            if (unverified > 0)
+                sb.Append($"、未验证 {unverified}（无法生成样本，不计入通过）");
         }
         if (backupPath != null)
             sb.Append($"；原文件已备份到 {backupPath}");
