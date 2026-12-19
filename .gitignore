@@ -41,6 +41,9 @@ TestResults/
 *.coveragexml
 testrun*.txt
 
+# UIPI diagnostic test artifacts (keep local, never track)
+GasM_UIPI_RunE/
+
 # Temporary databases and SQLite runtime files
 *.db
 *.db-wal

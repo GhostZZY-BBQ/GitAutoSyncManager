@@ -1,10 +1,10 @@
 === RUN A evidence (workspace location, launched via cmd start) ===
-GasM PID=25520
-GasM Path: F:\GitAutoSyncManager\src\GasM.App\bin\Release\net10.0-windows\GasM.App.exe
+GasM PID=<pid>
+GasM Path: <WORKSPACE>\src\GasM.App\bin\Release\net10.0-windows\GasM.App.exe
 GasM Session=1 Title='Git Auto Sync Manager'
 GasM IL: S-1-16-4096 = Low
-explorer PID=11372 IL: S-1-16-12288 = High
-explorer PID=24716 IL: S-1-16-12288 = High
+explorer PID=<pid> IL: S-1-16-12288 = High
+explorer PID=<pid> IL: S-1-16-12288 = High
 total log lines now: 224 (baseline was 218)
 new lines since baseline: 6 (saved runA_newlog.txt)
 --- tray-related new lines ---

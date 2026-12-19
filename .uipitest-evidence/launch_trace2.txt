@@ -2,5 +2,5 @@
 [18:17:26.809] exe exists: True
 [18:17:26.813] launching via: cmd /c start
 [18:17:26.847] cmd start RETURNED exit=0
-[18:17:31.868] APP RUNNING: PID=25520 Session=1 Title='Git Auto Sync Manager'
+[18:17:31.868] APP RUNNING: PID=<pid> Session=1 Title='Git Auto Sync Manager'
 [18:17:31.869] === TRACE2 END ===

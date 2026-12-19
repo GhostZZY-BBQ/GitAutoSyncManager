@@ -1,7 +1,7 @@
 {
-  "runB": "C:\\Users\\Administrator\\GasM_UIPI_RunB",
-  "appSrc": "F:\\GitAutoSyncManager\\src\\GasM.App\\bin\\Release\\net10.0-windows",
-  "log": "C:\\Users\\Administrator\\AppData\\Local\\GasM\\logs\\gasM-20261219.log",
-  "evidence": "F:\\GitAutoSyncManager\\.uipitest-evidence",
+  "runB": "<USERPROFILE>\\GasM_UIPI_RunB",
+  "appSrc": "<WORKSPACE>\\src\\GasM.App\\bin\\Release\\net10.0-windows",
+  "log": "<USERPROFILE>\\AppData\\Local\\GasM\\logs\\gasM-20261219.log",
+  "evidence": "<WORKSPACE>\\.uipitest-evidence",
   "baseLines": 218
 }
