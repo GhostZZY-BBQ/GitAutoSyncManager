@@ -30,6 +30,8 @@ public sealed class HistoryRow
         HistoryKind.UserAction => "用户操作",
         HistoryKind.Commit => "提交",
         HistoryKind.Push => "推送",
+        HistoryKind.ManualUpload => "手动上传",
+        HistoryKind.ScheduledUpload => "定时上传",
         HistoryKind.PushFailed => "推送失败",
         HistoryKind.Retry => "重试",
         HistoryKind.Conflict => "冲突",
@@ -51,6 +53,8 @@ public sealed class HistoryRow
         {
             case HistoryKind.Commit:
             case HistoryKind.Push:
+            case HistoryKind.ManualUpload:
+            case HistoryKind.ScheduledUpload:
                 textHex = "#FF15803D"; bgHex = "#FFE8F5EC"; break;
             case HistoryKind.Retry:
                 textHex = "#FFB45309"; bgHex = "#FFFCF3E0"; break;

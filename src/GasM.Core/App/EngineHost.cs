@@ -195,6 +195,26 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
         }
     }
 
+    /// <summary>历史仓储（上传服务写入 ManualUpload/ScheduledUpload 等历史；停止后抛 InvalidOperationException）。</summary>
+    public HistoryRepository History
+    {
+        get
+        {
+            EnsureNotStopped();
+            return _db.History;
+        }
+    }
+
+    /// <summary>仓库记录仓储（上传服务刷新 last_sync_at 等；停止后抛 InvalidOperationException）。</summary>
+    public RepoRepository Repos
+    {
+        get
+        {
+            EnsureNotStopped();
+            return _db.Repos;
+        }
+    }
+
     /// <summary>数据库文件路径（UI 诊断展示；停止后仍可读）。</summary>
     public string DatabasePath => _db.FileName;
 

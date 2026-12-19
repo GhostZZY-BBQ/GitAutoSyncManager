@@ -66,6 +66,11 @@ WHERE id=?",
         C.Execute("UPDATE repositories SET state=?, last_sync_at=?, last_error=NULL, updated_at=? WHERE id=?",
             state.ToString(), Db.F(DateTime.UtcNow), Db.F(DateTime.UtcNow), id);
 
+    /// <summary>上传成功后仅刷新 last_sync_at 与 updated_at（不改状态、不清错误——清错误是引擎职责）。</summary>
+    public void TouchLastSync(long id) =>
+        C.Execute("UPDATE repositories SET last_sync_at=?, updated_at=? WHERE id=?",
+            Db.F(DateTime.UtcNow), Db.F(DateTime.UtcNow), id);
+
     /// <summary>移除管理记录（不删除用户文件），同时清理该仓库的历史记录。</summary>
     public void Remove(long id)
     {

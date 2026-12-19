@@ -2,6 +2,9 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using GasM.Core.App;
+using GasM.Core.Data;
+using GasM.Core.Sync;
+using GasM.Core.Upload;
 
 using MessageBox = System.Windows.MessageBox;
 
@@ -9,7 +12,8 @@ namespace GasM.App;
 
 /// <summary>
 /// 应用引导：单实例锁 → 路径/日志 → EngineHost（加载数据库并启动引擎）→ 托盘 → 主窗口。
-/// 退出顺序：记录日志 → host.Stop()（引擎释放+数据库关闭）→ 托盘清理 → 单实例锁释放 → 日志释放。
+/// v2 上传模块：UploadService（推送唯一出口）+ UploadScheduler（定时上传，仅程序运行中含托盘时有效）。
+/// 退出顺序：记录日志 → 调度器停止 → host.Stop()（引擎释放+数据库关闭）→ 上传服务释放 → 托盘清理 → 单实例锁释放 → 日志释放。
 /// </summary>
 public partial class App : System.Windows.Application
 {
@@ -18,6 +22,8 @@ public partial class App : System.Windows.Application
     private SingleInstanceLock? _instanceLock;
     private JsonLineLogger? _logger;
     private EngineHost? _host;
+    private UploadService? _uploadService;
+    private UploadScheduler? _uploadScheduler;
     private TrayIcon? _tray;
     private MainWindow? _mainWindow;
     private bool _allowClose;
@@ -43,7 +49,8 @@ public partial class App : System.Windows.Application
             // 2) 路径与日志
             string baseDir = AppPaths.GetBaseDirectory();
             Directory.CreateDirectory(AppPaths.GetLogDirectory(baseDir));
-            _logger = new JsonLineLogger(AppPaths.GetLogDirectory(baseDir));
+            JsonLineLogger logger = new JsonLineLogger(AppPaths.GetLogDirectory(baseDir));
+            _logger = logger;
             _logger.Log("INFO", "应用启动", new
             {
                 version = "1.0.0",
@@ -52,7 +59,14 @@ public partial class App : System.Windows.Application
             });
 
             // 3) 引擎宿主：加载数据库，启动所有 Enabled 仓库的引擎（重启恢复）
-            _host = await EngineHost.OpenAsync(AppPaths.GetDatabasePath(baseDir));
+            EngineHost host = await EngineHost.OpenAsync(AppPaths.GetDatabasePath(baseDir));
+            _host = host;
+
+            // 3.5) 上传服务 + 定时上传调度器（v2：推送的唯一出口；仅程序运行中含托盘时有效）
+            _uploadService = new UploadService(host, _logger);
+            _uploadScheduler = new UploadScheduler(_uploadService, new SystemScheduler(), host.Settings, _logger);
+            _uploadScheduler.Start();
+            LogUploadMigrationAck(host.Settings, _logger);
 
             // 4) 托盘：失败不阻塞启动（记录具体错误）；托盘不可用时关窗即退出，避免产生不可见进程
             try
@@ -66,12 +80,12 @@ public partial class App : System.Windows.Application
             }
 
             // 5) 主窗口
-            _mainWindow = new MainWindow(_host, _logger);
+            _mainWindow = new MainWindow(host, logger, _uploadService, _uploadScheduler);
             _mainWindow.Closing += OnMainWindowClosing;
             MainWindow = _mainWindow;
             _mainWindow.Show();
 
-            _logger.Log("INFO", "应用就绪", new { repos = _host.GetRepos().Count });
+            logger.Log("INFO", "应用就绪", new { repos = host.GetRepos().Count });
         }
         catch (Exception ex)
         {
@@ -127,13 +141,30 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        // 退出顺序：日志 → 引擎宿主（释放引擎与数据库）→ 托盘 → 单实例锁 → 日志
+        // 退出顺序：日志 → 定时上传调度器停止 → 引擎宿主（释放引擎与数据库）→ 上传服务释放 → 托盘 → 单实例锁 → 日志
         try { _logger?.Log("INFO", "应用退出", new { exitCode = e.ApplicationExitCode }); } catch { }
+        try { _uploadScheduler?.Stop(); } catch { }
         try { _host?.Stop(); } catch { }
+        try { _uploadService?.Dispose(); } catch { }
         CleanupTray();
         try { _instanceLock?.Dispose(); } catch { }
         try { _logger?.Dispose(); } catch { }
         base.OnExit(e);
+    }
+
+    /// <summary>v2 上传策略迁移提示（只记一次）：迁移已把受影响仓库的 auto_push 翻转为 0。</summary>
+    private static void LogUploadMigrationAck(SettingsRepository settings, JsonLineLogger logger)
+    {
+        try
+        {
+            string? migrated = settings.Get("upload.policy.migrated.v2");
+            if (string.IsNullOrEmpty(migrated)) return; // 本次启动未发生迁移
+            if (!string.IsNullOrEmpty(settings.Get("upload.policy.migrated.v2.ack"))) return; // 已提示过
+            logger.Log("INFO", "上传策略已迁移到 v2：自动推送已关闭，改为手动一键上传或定时上传",
+                new { migration = migrated });
+            settings.Set("upload.policy.migrated.v2.ack", DateTime.UtcNow.ToString("O"));
+        }
+        catch { /* 迁移提示失败不影响启动 */ }
     }
 
     private void CleanupTray()

@@ -13,6 +13,10 @@ public enum HistoryKind
     SecurityBlock,
     Excluded,
     Error,
+    /// <summary>手动一键上传成功（v2+；以字符串存库，新增值向后兼容）。</summary>
+    ManualUpload,
+    /// <summary>定时上传成功（v2+）。</summary>
+    ScheduledUpload,
 }
 
 /// <summary>一条历史记录（提交、推送、失败、重试、用户操作等）。</summary>

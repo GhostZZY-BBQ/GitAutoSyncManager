@@ -1,13 +1,16 @@
 using System.Diagnostics;
 using System.IO;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Threading;
 using System.Text;
 using GasM.Core.App;
+using GasM.Core.Data;
 using GasM.Core.Models;
 using GasM.Core.Net;
 using GasM.Core.Update;
+using GasM.Core.Upload;
 
 // WPF/WinForms 双 SDK 隐式 using 并存，显式别名避免二义性
 using MessageBox = System.Windows.MessageBox;
@@ -47,6 +50,13 @@ public partial class MainWindow : Window
     // ---------- 运行日志页（5 秒自动刷新） ----------
     private DispatcherTimer? _logTimer;
 
+    // ---------- 上传（v2：推送的唯一出口；手动一键上传 + 定时上传） ----------
+    private readonly UploadService _uploadService;
+    private readonly UploadScheduler _uploadScheduler;
+
+    /// <summary>工作台"定时/下次运行"时间文本的轻量定时刷新（15 秒；未推送计数不在此刷新，避免频繁调用 git）。</summary>
+    private DispatcherTimer? _dashboardTimer;
+
     // ---------- 设置页：更新检查与端口检测 ----------
     private const string UpdateRepoOwner = "GhostZZY-BBQ";
     private const string UpdateRepoName = "GitAutoSyncManager";
@@ -61,13 +71,19 @@ public partial class MainWindow : Window
 
     private sealed record Bridge(RepoSession Session, Action<RepoState> OnState, Action<HistoryEvent> OnHistory);
 
-    public MainWindow(EngineHost host, JsonLineLogger logger)
+    public MainWindow(EngineHost host, JsonLineLogger logger, UploadService uploadService, UploadScheduler uploadScheduler)
     {
         InitializeComponent();
         _host = host;
         _logger = logger;
+        _uploadService = uploadService;
+        _uploadScheduler = uploadScheduler;
 
         _host.SessionsChanged += OnSessionsChanged;
+
+        // 上传服务事件可能来自定时器线程池线程（定时上传），一律封送到 UI 线程
+        _uploadService.HistoryLogged += OnUploadHistoryLogged;
+        _uploadService.ProgressChanged += OnUploadProgress;
 
         try
         {
@@ -102,11 +118,25 @@ public partial class MainWindow : Window
         _isReady = true;
         RefreshDashboard();
         RefreshAheadCounts();
+        RefreshUploadCard();
+
+        // 工作台定时状态/下次运行文本随时间更新（仅当工作台可见时轻量刷新）
+        _dashboardTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(15),
+        };
+        _dashboardTimer.Tick += (_, _) =>
+        {
+            try { if (DashboardView.Visibility == Visibility.Visible) RefreshUploadCard(); }
+            catch { /* 应用正在退出 */ }
+        };
+        _dashboardTimer.Start();
     }
 
     protected override void OnClosed(EventArgs e)
     {
         StopLogAutoRefresh();
+        try { _dashboardTimer?.Stop(); } catch { }
         base.OnClosed(e);
     }
 
@@ -225,6 +255,7 @@ public partial class MainWindow : Window
     {
         if (!_isReady) return;
         ShowPage(SettingsView);
+        RefreshUploadSettingsCard();
     }
 
     /// <summary>显示指定页面并隐藏其余四页；离开日志页时停止其自动刷新。</summary>
@@ -283,6 +314,7 @@ public partial class MainWindow : Window
         foreach (RepoRow row in _rowsById.Values)
             if (row.AheadCount is int n) sum += n;
         DashAheadText.Text = sum.ToString();
+        UploadAheadText.Text = sum > 0 ? $"{sum} 个提交" : "无";
     }
 
     /// <summary>异步刷新全部仓库的未推送计数（本地 git 计算，不联网）；完成后更新统计卡。</summary>
@@ -417,6 +449,280 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
+
+    // ---------- 上传（v2：推送的唯一出口；手动一键上传 / 定时上传） ----------
+
+    /// <summary>一键上传全部：推送全部启用仓库的本地提交（单仓库失败不中断其余；上传中按钮禁用防连点）。</summary>
+    private async void OnUploadAllClick(object sender, RoutedEventArgs e)
+    {
+        if (!UploadAllButton.IsEnabled) return;
+        UploadAllButton.IsEnabled = false;
+        UploadProgressText.Text = "正在开始上传…";
+        _logger.Log("INFO", "用户操作: 一键上传", null);
+        try
+        {
+            UploadSummary summary = await _uploadService.UploadAllAsync(UploadTrigger.Manual);
+            UploadProgressText.Text = FormatUploadSummary(summary);
+            _logger.Log("INFO", "一键上传完成", new
+            {
+                summary.Total,
+                summary.Success,
+                summary.Skipped,
+                summary.Failed,
+            });
+        }
+        catch (Exception ex)
+        {
+            UploadProgressText.Text = "上传失败：" + ex.Message;
+            _logger.Log("ERROR", "一键上传失败", new { error = ex.Message });
+        }
+        finally
+        {
+            UploadAllButton.IsEnabled = true;
+            try
+            {
+                RefreshDashboard();
+                RefreshAheadCounts();
+                RefreshUploadCard();
+            }
+            catch { /* 宿主已停止 */ }
+        }
+    }
+
+    /// <summary>上传单个仓库（仓库管理页行按钮）。同仓库并发由服务守卫（占用时返回 Busy，不排队）。</summary>
+    private async void OnUploadRepoClick(object sender, RoutedEventArgs e)
+    {
+        RepoRow? row = RowOf(sender);
+        if (row == null) return;
+        _logger.Log("INFO", "用户操作: 上传仓库", new { row.Name, row.RepoId });
+        try
+        {
+            UploadRepoOutcome outcome = await _uploadService.UploadRepoAsync(row.RepoId, UploadTrigger.Manual);
+            _logger.Log(outcome.Kind == UploadRepoKind.Success ? "INFO" : "WARN",
+                $"上传结果: {outcome.Message}", new { row.RepoId, row.Name, kind = outcome.Kind.ToString() });
+            try
+            {
+                await row.RefreshAheadAsync();
+                RefreshDashboard();
+                RefreshUploadCard();
+            }
+            catch { /* 宿主已停止 */ }
+        }
+        catch (Exception ex)
+        {
+            _logger.Log("ERROR", "上传仓库失败", new { row.Name, error = ex.Message });
+        }
+    }
+
+    /// <summary>工作台上传控制卡：待推数由 UpdateAheadTotal 维护；此处刷新定时状态/下次运行/上次上传（全部读持久化设置，无模拟数据）。</summary>
+    private void RefreshUploadCard()
+    {
+        try
+        {
+            SettingsRepository settings = _host.Settings;
+
+            bool scheduledEnabled = settings.Get("upload.scheduled.enabled", "false") == "true";
+            if (!scheduledEnabled)
+            {
+                UploadScheduleText.Text = "未启用";
+            }
+            else
+            {
+                DateTime? next = _uploadScheduler.NextRun;
+                string nextText = next is { } t ? $"下次 {t:MM-dd HH:mm}" : "下次 —";
+                string? lastAt = settings.Get("upload.scheduled.last_run_at");
+                string? lastResult = settings.Get("upload.scheduled.last_result");
+                string lastText = lastAt is { } a && TryParseIsoDt(a, out DateTime lt)
+                    ? $" · 上次 {lt.ToLocalTime():MM-dd HH:mm}（{lastResult ?? "—"}）"
+                    : "";
+                UploadScheduleText.Text = $"已启用 · {nextText}{lastText}";
+            }
+
+            string lastUpload = FormatLastUpload(settings);
+            UploadLastRunText.Text = lastUpload;
+            SettingsUploadLastText.Text = lastUpload;
+        }
+        catch (Exception ex) { LogWarn("刷新上传信息失败", ex); }
+    }
+
+    /// <summary>"上次上传"行（upload.last.*，手动/定时共用；未上传过返回占位文本）。</summary>
+    private static string FormatLastUpload(SettingsRepository settings)
+    {
+        string? at = settings.Get("upload.last.at");
+        if (at == null || !TryParseIsoDt(at, out DateTime t)) return "尚未上传";
+        string trigger = settings.Get("upload.last.trigger", "manual") == "scheduled" ? "定时" : "手动";
+        string result = settings.Get("upload.last.result") ?? "—";
+        string? summary = settings.Get("upload.last.summary");
+        string summaryText = string.IsNullOrEmpty(summary) ? "" : $"（{summary}）";
+        return $"{trigger} · {t.ToLocalTime():MM-dd HH:mm:ss} · {result}{summaryText}";
+    }
+
+    private static string FormatUploadSummary(UploadSummary s)
+    {
+        if (s.Total == 0) return s.Outcomes.Count > 0 ? s.Outcomes[0].Message : "没有可上传的仓库";
+        return $"上传完成：{s.Success} 成功 / {s.Skipped} 跳过 / {s.Failed} 失败";
+    }
+
+    /// <summary>上传服务历史事件：镜像到 JSONL 日志，并刷新工作台最近活动与同步历史。</summary>
+    private void OnUploadHistoryLogged(HistoryEvent e)
+    {
+        string name = "";
+        try { name = e.RepoId is long repoId ? _host.GetRepo(repoId)?.Name ?? "" : ""; } catch { }
+        LogHistoryEvent(name, e);
+        try
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                try { ScheduleHistoryRefresh(); RefreshDashboard(); }
+                catch { /* 应用正在退出 */ }
+            });
+        }
+        catch { /* 应用正在退出 */ }
+    }
+
+    private void OnUploadProgress(string text)
+    {
+        try
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                try { UploadProgressText.Text = text; }
+                catch { /* 应用正在退出 */ }
+            });
+        }
+        catch { /* 应用正在退出 */ }
+    }
+
+    // ---------- 设置页：上传（定时上传计划） ----------
+
+    /// <summary>设置页上传卡：读取持久化设置并显示（计划 + 下次/上次运行，全部真实记录）。</summary>
+    private void RefreshUploadSettingsCard()
+    {
+        try
+        {
+            SettingsRepository settings = _host.Settings;
+            bool enabled = settings.Get("upload.scheduled.enabled", "false") == "true";
+            string mode = settings.Get("upload.scheduled.mode", "daily") == "interval" ? "interval" : "daily";
+
+            ScheduledEnabledCheck.IsChecked = enabled;
+            UploadModeDailyCheck.IsChecked = mode == "daily";
+            UploadModeIntervalCheck.IsChecked = mode == "interval";
+            UploadTimeBox.Text = settings.Get("upload.scheduled.time", "08:00");
+            UploadIntervalBox.Text = settings.Get("upload.scheduled.interval_minutes", "60");
+            UpdateUploadModeVisibility();
+
+            // 设置卡三字段：计划模式摘要 / 下次触发 / 上次定时运行结果（此前从未赋值，恒显"—"）
+            UploadModeText.Text = enabled
+                ? (mode == "daily"
+                    ? $"每天 {settings.Get("upload.scheduled.time", "08:00")}"
+                    : $"每 {settings.Get("upload.scheduled.interval_minutes", "60")} 分钟")
+                : "未启用";
+            DateTime? nextRun = _uploadScheduler?.NextRun;
+            UploadNextRunText.Text = enabled && nextRun is DateTime nr
+                ? $"下次触发：{nr:MM-dd HH:mm:ss}"
+                : "—";
+            string lastResult = settings.Get("upload.scheduled.last_result", "");
+            if (lastResult == "") UploadSchedLastText.Text = "—";
+            else if (TryParseIsoDt(settings.Get("upload.scheduled.last_run_at", ""), out DateTime lastDt))
+                UploadSchedLastText.Text = $"{lastResult} · {lastDt:MM-dd HH:mm:ss}";
+            else UploadSchedLastText.Text = lastResult;
+
+            RefreshUploadCard();
+        }
+        catch (Exception ex) { LogWarn("读取上传设置失败", ex); }
+    }
+
+    private void OnUploadModeChanged(object sender, RoutedEventArgs e) => UpdateUploadModeVisibility();
+
+    private void UpdateUploadModeVisibility()
+    {
+        if (UploadTimeRow == null || UploadIntervalRow == null) return; // InitializeComponent 期间可能触发
+        bool daily = UploadModeDailyCheck.IsChecked == true;
+        UploadTimeRow.Visibility = daily ? Visibility.Visible : Visibility.Collapsed;
+        UploadIntervalRow.Visibility = daily ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>保存上传计划：校验 → 持久化 → 调度器立即重算（改计划立即生效）。</summary>
+    private void OnUploadSettingsSaveClick(object sender, RoutedEventArgs e)
+    {
+        bool enabled = ScheduledEnabledCheck.IsChecked == true;
+        bool daily = UploadModeDailyCheck.IsChecked == true;
+        string time = UploadTimeBox.Text.Trim();
+        string intervalText = UploadIntervalBox.Text.Trim();
+
+        if (daily && !IsValidUploadTime(time))
+        {
+            MessageBox.Show(this, "请输入有效的时间（24 小时制 HH:mm，00:00-23:59）",
+                "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (!daily && (!int.TryParse(intervalText, out int minutes) || minutes < 1 || minutes > 1440))
+        {
+            MessageBox.Show(this, "请输入有效的间隔（1-1440 分钟）",
+                "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            SettingsRepository settings = _host.Settings;
+            settings.Set("upload.scheduled.enabled", enabled ? "true" : "false");
+            settings.Set("upload.scheduled.mode", daily ? "daily" : "interval");
+            if (daily) settings.Set("upload.scheduled.time", time);
+            else settings.Set("upload.scheduled.interval_minutes", intervalText);
+
+            _uploadScheduler.ApplySettings(); // 改计划立即重算下次触发
+            _logger.Log("INFO", "保存上传计划设置", new
+            {
+                enabled,
+                mode = daily ? "daily" : "interval",
+                time,
+                intervalMinutes = intervalText,
+                nextRun = _uploadScheduler.NextRun?.ToString("O"),
+            });
+            RefreshUploadSettingsCard();
+        }
+        catch (Exception ex)
+        {
+            LogWarn("保存上传计划设置失败", ex);
+            MessageBox.Show(this, "保存失败: " + ex.Message, "Git Auto Sync Manager",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    /// <summary>恢复默认：定时上传关闭 · 每天 08:00 · 间隔 60 分钟。</summary>
+    private void OnUploadSettingsResetClick(object sender, RoutedEventArgs e)
+    {
+        MessageBoxResult r = MessageBox.Show(this,
+            "恢复上传计划为默认设置？\n（定时上传关闭 · 每天 08:00 · 间隔 60 分钟）",
+            "Git Auto Sync Manager", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (r != MessageBoxResult.Yes) return;
+        try
+        {
+            SettingsRepository settings = _host.Settings;
+            settings.Set("upload.scheduled.enabled", "false");
+            settings.Set("upload.scheduled.mode", "daily");
+            settings.Set("upload.scheduled.time", "08:00");
+            settings.Set("upload.scheduled.interval_minutes", "60");
+            _uploadScheduler.ApplySettings();
+            _logger.Log("INFO", "上传计划设置已恢复默认");
+            RefreshUploadSettingsCard();
+        }
+        catch (Exception ex) { LogWarn("恢复上传计划默认失败", ex); }
+    }
+
+    /// <summary>校验 HH:mm（手动解析，与 UploadScheduler.ReadTime 同逻辑；解析失败由调度器回退 08:00，此处直接拒绝保存）。</summary>
+    private static bool IsValidUploadTime(string raw)
+    {
+        int idx = raw.IndexOf(':');
+        return idx > 0
+            && int.TryParse(raw.AsSpan(0, idx), NumberStyles.None, CultureInfo.InvariantCulture, out int h)
+            && int.TryParse(raw.AsSpan(idx + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int m)
+            && h is >= 0 and <= 23 && m is >= 0 and <= 59;
+    }
+
+    private static bool TryParseIsoDt(string raw, out DateTime value) =>
+        DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out value);
 
     // ---------- 同步历史页 ----------
 

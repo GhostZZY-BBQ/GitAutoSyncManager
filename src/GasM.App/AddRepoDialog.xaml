@@ -23,7 +23,7 @@
             <TextBox x:Name="NameBox" Margin="0,6,0,0"/>
 
             <CheckBox x:Name="AutoCommitCheck" Content="自动提交" IsChecked="True" Margin="0,16,0,0"/>
-            <CheckBox x:Name="AutoPushCheck" Content="自动推送" IsChecked="True" Margin="0,10,0,0"/>
+            <CheckBox x:Name="AutoPushCheck" Content="自动推送（旧版选项，默认关闭；上传请用一键上传或定时上传）" IsChecked="False" Margin="0,10,0,0"/>
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
                 <Button Content="添加" Width="88" Style="{StaticResource PrimaryButton}"

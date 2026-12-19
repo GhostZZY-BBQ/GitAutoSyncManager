@@ -42,7 +42,7 @@ public sealed class Database : IDisposable
         _conn.Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", name) is long c && c > 0;
 
     /// <summary>
-    /// 迁移：按 user_version 逐级升级。当前为版本 1。
+    /// 迁移：按 user_version 逐级升级。当前为版本 2。
     /// </summary>
     public void Migrate()
     {
@@ -85,8 +85,18 @@ CREATE INDEX IF NOT EXISTS idx_history_created ON history(created_at);");
             _conn.Execute("PRAGMA user_version=1");
         }
 
-        // 未来迁移示例：
-        // if (version < 2) { ...; _conn.Execute("PRAGMA user_version=2"); }
+        if (version < 2)
+        {
+            // v2：自动提交与自动上传分离。
+            // 旧版 auto_push=1 表示提交后由引擎自动推送；现在上传仅通过"一键上传/定时上传"执行。
+            // 存量 auto_push=1 一律翻转为 0（自动提交行为不变），并写入迁移标记（幂等）。
+            long affected = Convert.ToInt64(_conn.Scalar("SELECT COUNT(*) FROM repositories WHERE auto_push=1"));
+            _conn.Execute("UPDATE repositories SET auto_push=0, updated_at=? WHERE auto_push=1", Db.F(DateTime.UtcNow));
+            _conn.Execute(
+                "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                "upload.policy.migrated.v2", Db.F(DateTime.UtcNow) + "|affected=" + affected);
+            _conn.Execute("PRAGMA user_version=2");
+        }
     }
 
     public void Dispose() => _conn.Dispose();

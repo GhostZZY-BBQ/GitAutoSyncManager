@@ -79,7 +79,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
                         <TextBlock Text="工作台" Style="{StaticResource PageTitleTextStyle}"/>
-                        <TextBlock Text="仓库同步状态总览；关窗藏入托盘，同步在后台继续"
+                        <TextBlock Text="仓库状态总览与上传控制；关窗藏入托盘，同步在后台继续"
                                    Margin="0,6,0,0" FontSize="12"
                                    Foreground="{StaticResource TextSecondaryBrush}"/>
                     </StackPanel>
@@ -162,6 +162,13 @@
                                                                    Margin="0,2,0,0"
                                                                    Foreground="{StaticResource TextTertiaryBrush}"
                                                                    TextTrimming="CharacterEllipsis"/>
+                                                        <!-- 最后错误（仅在有错误时出现；与仓库管理页同语义） -->
+                                                        <TextBlock Text="{Binding LastErrorText}" FontSize="11"
+                                                                   Margin="0,2,0,0"
+                                                                   Foreground="{StaticResource WarningTextBrush}"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   ToolTip="{Binding LastErrorText}"
+                                                                   Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"/>
                                                     </StackPanel>
                                                     <TextBlock Grid.Column="2" Text="{Binding AheadText}"
                                                                FontSize="11" VerticalAlignment="Center"
@@ -187,8 +194,46 @@
                         </DockPanel>
                     </Border>
 
-                    <!-- 最近活动 -->
-                    <Border Grid.Column="1" Style="{StaticResource CardBorderStyle}">
+                    <!-- 右列：上传控制（上）+ 最近活动（下） -->
+                    <Grid Grid.Column="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- 上传控制卡（v2：推送的唯一出口；一键上传 + 定时上传状态与进度） -->
+                        <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="16,12" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="上传" Style="{StaticResource SectionTitleTextStyle}" Margin="0,0,0,10"/>
+                                <Button x:Name="UploadAllButton" Content="一键上传全部" Style="{StaticResource PrimaryButton}"
+                                        Height="38" FontSize="14" Click="OnUploadAllClick"
+                                        ToolTip="推送全部启用仓库的本地提交到远程（只推送、不拉取、不强制；远程领先时阻止并提示）"/>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="70"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="待推送" Style="{StaticResource SecondaryTextStyle}" Margin="0,3,0,3"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="1" x:Name="UploadAheadText" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,3" Text="—" TextTrimming="CharacterEllipsis" ToolTip="全部仓库未推送提交总数（本地 git 计数，不联网）"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="定时" Style="{StaticResource SecondaryTextStyle}" Margin="0,3,0,3"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="UploadScheduleText" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,3" Text="—" TextTrimming="CharacterEllipsis" ToolTip="定时上传开关状态、下次触发时间与上次定时运行结果"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="上次上传" Style="{StaticResource SecondaryTextStyle}" Margin="0,3,0,3"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="UploadLastRunText" Style="{StaticResource BodyTextStyle}" Margin="0,3,0,3" Text="—" TextTrimming="CharacterEllipsis" ToolTip="最近一次手动/定时上传的时间、结果与摘要"/>
+                                </Grid>
+                                <Border Margin="0,10,0,0" BorderBrush="{StaticResource RowSeparatorBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
+                                    <TextBlock x:Name="UploadProgressText" Style="{StaticResource SecondaryTextStyle}"
+                                               TextWrapping="Wrap" Text="尚未上传。点击“一键上传全部”推送本地提交"/>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 最近活动 -->
+                        <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}">
                         <DockPanel Margin="16,12,16,10">
                             <TextBlock DockPanel.Dock="Top" Text="最近活动"
                                        Style="{StaticResource SectionTitleTextStyle}" Margin="0,0,0,8"/>
@@ -232,7 +277,8 @@
                                 </ItemsControl>
                             </ScrollViewer>
                         </DockPanel>
-                    </Border>
+                        </Border>
+                    </Grid>
                 </Grid>
             </Grid>
 
@@ -247,7 +293,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
                         <TextBlock Text="仓库管理" Style="{StaticResource PageTitleTextStyle}"/>
-                        <TextBlock Text="文件变化后自动提交并推送；关窗藏入托盘，同步在后台继续"
+                        <TextBlock Text="文件变更自动提交；上传仅通过一键上传或定时上传执行"
                                    Margin="0,6,0,0" FontSize="12"
                                    Foreground="{StaticResource TextSecondaryBrush}"/>
                     </StackPanel>
@@ -349,7 +395,11 @@
                                                 <!-- 操作按钮（真实引擎操作） -->
                                                 <StackPanel Grid.Column="7" Orientation="Horizontal"
                                                             VerticalAlignment="Center">
+                                                    <Button Content="上传" Padding="8,0"
+                                                            Click="OnUploadRepoClick"
+                                                            ToolTip="推送该仓库的本地提交到远程（只推送、不拉取、不强制；远程领先时阻止并提示）"/>
                                                     <Button Content="立即同步" Padding="10,0"
+                                                            Margin="6,0,0,0"
                                                             IsEnabled="{Binding CanSync}"
                                                             Click="OnSyncNowClick"/>
                                                     <Button Content="{Binding PauseResumeText}" Padding="10,0"
@@ -566,6 +616,131 @@
                                                Style="{StaticResource MonoTextStyle}" TextWrapping="Wrap"
                                                Margin="0,4,0,4" TextTrimming="CharacterEllipsis"/>
                                 </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 上传：一键上传 + 定时上传计划（v2：上传仅通过一键上传或定时上传执行） -->
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="16,14" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="上传" Style="{StaticResource SectionTitleTextStyle}"
+                                           Margin="0,0,0,4"/>
+                                <TextBlock Text="定时上传只推送已有本地提交，不自动提交未提交文件；需程序运行中（含托盘）。错过时间不补执行；上次仍在运行时跳过本次触发。"
+                                           FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           Margin="0,0,0,12"/>
+
+                                <!-- 当前上传方式（实时读取设置与调度器状态） -->
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="当前方式"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="UploadModeText"
+                                               Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
+                                               Text="—"/>
+                                </Grid>
+
+                                <!-- 定时上传开关 -->
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="定时上传"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <CheckBox Grid.Column="1" x:Name="ScheduledEnabledCheck"
+                                              Content="启用定时上传" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <!-- 触发模式（每天固定时间 / 固定间隔） -->
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="触发模式"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"
+                                               Margin="0,4,0,0"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,4,0,0">
+                                        <RadioButton x:Name="UploadModeDailyCheck" Content="每天固定时间"
+                                                     GroupName="UploadMode" VerticalAlignment="Center"
+                                                     Checked="OnUploadModeChanged"/>
+                                        <RadioButton x:Name="UploadModeIntervalCheck" Content="固定间隔"
+                                                     GroupName="UploadMode" Margin="18,0,0,0"
+                                                     VerticalAlignment="Center" Checked="OnUploadModeChanged"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- 时间（每天模式）/ 间隔（固定间隔模式），按模式切换显示 -->
+                                <Grid x:Name="UploadTimeRow" Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="140"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="时间"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <TextBox Grid.Column="1" x:Name="UploadTimeBox"
+                                             ToolTip="24 小时制 HH:mm，例如 08:00"/>
+                                </Grid>
+                                <Grid x:Name="UploadIntervalRow" Margin="0,0,0,8" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="140"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="间隔"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <DockPanel Grid.Column="1">
+                                        <TextBlock DockPanel.Dock="Right" Text="分钟"
+                                                   Style="{StaticResource SecondaryTextStyle}"
+                                                   VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                        <TextBox x:Name="UploadIntervalBox"
+                                                 ToolTip="1-1440 分钟"/>
+                                    </DockPanel>
+                                </Grid>
+
+                                <!-- 下次运行 / 上次定时 / 上次上传（全部持久化真实记录） -->
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="下次运行"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="UploadNextRunText"
+                                               Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
+                                               Text="—"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="上次定时"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="UploadSchedLastText"
+                                               Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
+                                               Text="—"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="上次上传"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="SettingsUploadLastText"
+                                               Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
+                                               Text="—"/>
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="保存" Style="{StaticResource PrimaryButton}"
+                                            Padding="16,0" Click="OnUploadSettingsSaveClick"/>
+                                    <Button Content="恢复默认" Padding="16,0" Margin="10,0,0,0"
+                                            Click="OnUploadSettingsResetClick"/>
+                                </StackPanel>
                             </StackPanel>
                         </Border>
 

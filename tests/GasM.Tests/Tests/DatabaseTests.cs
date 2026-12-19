@@ -42,7 +42,7 @@ public sealed class DatabaseTests : IDisposable
         Assert.True(db.TableExists("repositories"));
         Assert.True(db.TableExists("settings"));
         Assert.True(db.TableExists("history"));
-        Assert.Equal(1, db.UserVersion);
+        Assert.Equal(2, db.UserVersion);
     }
 
     [Test]
