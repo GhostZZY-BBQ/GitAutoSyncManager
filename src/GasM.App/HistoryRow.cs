@@ -1,4 +1,5 @@
 using GasM.Core.Models;
+using GasM.Core.Localization;
 
 // WPF/WinForms 双 SDK 隐式 using 并存，显式别名避免二义性
 using Brush = System.Windows.Media.Brush;
@@ -23,21 +24,21 @@ public sealed class HistoryRow
     public Brush KindBrush { get; init; } = System.Windows.Media.Brushes.Transparent;
     public Brush KindBackground { get; init; } = System.Windows.Media.Brushes.Transparent;
 
-    /// <summary>HistoryKind → 中文标签。</summary>
+    /// <summary>HistoryKind → 当前语言标签。</summary>
     internal static string KindLabel(HistoryKind k) => k switch
     {
-        HistoryKind.Info => "信息",
-        HistoryKind.UserAction => "用户操作",
-        HistoryKind.Commit => "提交",
-        HistoryKind.Push => "推送",
-        HistoryKind.ManualUpload => "手动上传",
-        HistoryKind.ScheduledUpload => "定时上传",
-        HistoryKind.PushFailed => "推送失败",
-        HistoryKind.Retry => "重试",
-        HistoryKind.Conflict => "冲突",
-        HistoryKind.SecurityBlock => "安全拦截",
-        HistoryKind.Excluded => "已排除",
-        HistoryKind.Error => "错误",
+        HistoryKind.Info => L10n.T("Kind_Info"),
+        HistoryKind.UserAction => L10n.T("Kind_UserAction"),
+        HistoryKind.Commit => L10n.T("Kind_Commit"),
+        HistoryKind.Push => L10n.T("Kind_Push"),
+        HistoryKind.ManualUpload => L10n.T("Kind_ManualUpload"),
+        HistoryKind.ScheduledUpload => L10n.T("Kind_ScheduledUpload"),
+        HistoryKind.PushFailed => L10n.T("Kind_PushFailed"),
+        HistoryKind.Retry => L10n.T("Kind_Retry"),
+        HistoryKind.Conflict => L10n.T("Kind_Conflict"),
+        HistoryKind.SecurityBlock => L10n.T("Kind_SecurityBlock"),
+        HistoryKind.Excluded => L10n.T("Kind_Excluded"),
+        HistoryKind.Error => L10n.T("Kind_Error"),
         _ => k.ToString(),
     };
 

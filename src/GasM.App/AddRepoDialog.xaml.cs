@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using GasM.Core.Localization;
 using GasM.Core.Models;
 using Microsoft.Win32;
 
@@ -17,7 +18,7 @@ public partial class AddRepoDialog : Window
 
     private void OnBrowseClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFolderDialog { Title = "选择仓库文件夹" };
+        var dlg = new OpenFolderDialog { Title = L10n.T("AddRepo_FolderDialogTitle") };
         if (dlg.ShowDialog(this) == true)
         {
             PathBox.Text = dlg.FolderName;
@@ -31,13 +32,13 @@ public partial class AddRepoDialog : Window
         string path = PathBox.Text.Trim().Trim('"');
         if (string.IsNullOrWhiteSpace(path))
         {
-            MessageBox.Show(this, "请输入仓库路径", "Git Auto Sync Manager",
+            MessageBox.Show(this, L10n.T("AddRepo_PathRequired"), "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         if (!Directory.Exists(path))
         {
-            MessageBox.Show(this, "路径不存在: " + path, "Git Auto Sync Manager",
+            MessageBox.Show(this, L10n.F("AddRepo_PathNotExist", path), "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }

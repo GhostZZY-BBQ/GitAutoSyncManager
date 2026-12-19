@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using GasM.Core.Localization;
 
 namespace GasM.Core.App;
 
@@ -71,18 +72,18 @@ public static class AutostartRegistry
     public static void Enable(string exePath, string keyPath = DefaultKeyPath, string valueName = DefaultAppKey)
     {
         if (string.IsNullOrWhiteSpace(exePath))
-            throw new ArgumentException("可执行文件路径不能为空", nameof(exePath));
+            throw new ArgumentException(L10n.T("Msg_Autostart_EmptyExe"), nameof(exePath));
 
         int rc = RegCreateKeyEx(HKCU, keyPath, 0, IntPtr.Zero, 0, KEY_WRITE, IntPtr.Zero,
             out IntPtr key, out _);
         if (rc != ERROR_SUCCESS)
-            throw new InvalidOperationException($"打开注册表键失败: {keyPath} (Win32={rc})");
+            throw new InvalidOperationException(L10n.F("Msg_Autostart_OpenKeyFailed", keyPath, rc));
         try
         {
             byte[] data = Encoding.Unicode.GetBytes(exePath + "\0");
             rc = RegSetValueEx(key, valueName, 0, REG_SZ, data, data.Length);
             if (rc != ERROR_SUCCESS)
-                throw new InvalidOperationException($"写入注册表值失败: {valueName} (Win32={rc})");
+                throw new InvalidOperationException(L10n.F("Msg_Autostart_WriteValueFailed", valueName, rc));
         }
         finally { RegCloseKey(key); }
     }
@@ -96,7 +97,7 @@ public static class AutostartRegistry
         {
             rc = RegDeleteValue(key, valueName);
             if (rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND)
-                throw new InvalidOperationException($"删除注册表值失败: {valueName} (Win32={rc})");
+                throw new InvalidOperationException(L10n.F("Msg_Autostart_DeleteValueFailed", valueName, rc));
         }
         finally { RegCloseKey(key); }
     }

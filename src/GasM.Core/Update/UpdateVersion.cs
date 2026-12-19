@@ -1,3 +1,5 @@
+using GasM.Core.Localization;
+
 namespace GasM.Core.Update;
 
 /// <summary>
@@ -40,7 +42,7 @@ public readonly record struct UpdateVersion(int Major, int Minor, int Patch, str
 
     /// <summary>解析版本字符串；非法输入抛出 FormatException（用于已知合法的场合）。</summary>
     public static UpdateVersion Parse(string text) =>
-        TryParse(text, out UpdateVersion v) ? v : throw new FormatException($"无效版本号: {text}");
+        TryParse(text, out UpdateVersion v) ? v : throw new FormatException(L10n.F("Msg_Update_InvalidVersion", text));
 
     /// <summary>语义化比较：major → minor → patch → 预发布（正式版高于预发布，预发布间按字符串序）。</summary>
     public int CompareTo(UpdateVersion other)

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using GasM.Core.Localization;
 
 namespace GasM.Core.Update;
 
@@ -39,8 +40,8 @@ public sealed class UpdateDownloader : IDisposable
         IProgress<UpdateDownloadProgress>? progress = null,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(url)) return Fail(UpdateDownloadOutcome.NetworkError, "下载地址为空", 0);
-        if (string.IsNullOrWhiteSpace(targetPath)) return Fail(UpdateDownloadOutcome.DiskError, "目标路径为空", 0);
+        if (string.IsNullOrWhiteSpace(url)) return Fail(UpdateDownloadOutcome.NetworkError, L10n.T("Msg_Update_DownloadUrlEmpty"), 0);
+        if (string.IsNullOrWhiteSpace(targetPath)) return Fail(UpdateDownloadOutcome.DiskError, L10n.T("Msg_Update_TargetPathEmpty"), 0);
 
         string partPath = targetPath + ".part";
         long received = 0;
@@ -52,7 +53,7 @@ public sealed class UpdateDownloader : IDisposable
             using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode)
                 return Fail(UpdateDownloadOutcome.NetworkError,
-                    $"下载请求失败，HTTP {(int)resp.StatusCode}", 0);
+                    L10n.F("Msg_Update_DownloadHttpFailed", (int)resp.StatusCode), 0);
 
             long? contentLength = resp.Content.Headers.ContentLength;
             var sw = Stopwatch.StartNew();
@@ -76,7 +77,7 @@ public sealed class UpdateDownloader : IDisposable
                     catch (Exception ex) when (ex is IOException or HttpRequestException or ObjectDisposedException)
                     {
                         TryCleanupPart(output, partPath);
-                        return Fail(UpdateDownloadOutcome.NetworkError, "下载中断：" + ex.Message, received);
+                        return Fail(UpdateDownloadOutcome.NetworkError, L10n.F("Msg_Update_DownloadInterrupted", ex.Message), received);
                     }
                     if (read <= 0) break;
 
@@ -91,7 +92,7 @@ public sealed class UpdateDownloader : IDisposable
                     catch (Exception ex)
                     {
                         TryCleanupPart(output, partPath);
-                        return Fail(UpdateDownloadOutcome.DiskError, "本地写入失败：" + ex.Message, received);
+                        return Fail(UpdateDownloadOutcome.DiskError, L10n.F("Msg_Update_DiskWriteFailed", ex.Message), received);
                     }
                     received += read;
 
@@ -112,7 +113,7 @@ public sealed class UpdateDownloader : IDisposable
             {
                 TryDeleteFile(partPath);
                 return Fail(UpdateDownloadOutcome.SizeMismatch,
-                    $"文件大小与声明不符：实际 {actual} 字节，声明 {expected} 字节", received);
+                    L10n.F("Msg_Update_SizeDeclaredMismatch", actual, expected), received);
             }
 
             File.Move(partPath, targetPath, overwrite: true);
@@ -127,27 +128,27 @@ public sealed class UpdateDownloader : IDisposable
         catch (OperationCanceledException)
         {
             TryDeleteFile(partPath);
-            return Fail(UpdateDownloadOutcome.NetworkError, $"下载超时（{_timeout.TotalSeconds:F0} 秒）", received);
+            return Fail(UpdateDownloadOutcome.NetworkError, L10n.F("Msg_Update_DownloadTimeout", _timeout.TotalSeconds.ToString("F0", System.Globalization.CultureInfo.InvariantCulture)), received);
         }
         catch (HttpRequestException ex)
         {
             TryDeleteFile(partPath);
-            return Fail(UpdateDownloadOutcome.NetworkError, "网络请求失败：" + ex.Message, received);
+            return Fail(UpdateDownloadOutcome.NetworkError, L10n.F("Msg_Update_NetworkRequestFailed", ex.Message), received);
         }
         catch (UnauthorizedAccessException ex)
         {
             TryDeleteFile(partPath);
-            return Fail(UpdateDownloadOutcome.DiskError, "无写入权限或路径不可用：" + ex.Message, received);
+            return Fail(UpdateDownloadOutcome.DiskError, L10n.F("Msg_Update_NoWritePermission", ex.Message), received);
         }
         catch (IOException ex)
         {
             TryDeleteFile(partPath);
-            return Fail(UpdateDownloadOutcome.DiskError, "本地 IO 异常：" + ex.Message, received);
+            return Fail(UpdateDownloadOutcome.DiskError, L10n.F("Msg_Update_LocalIoError", ex.Message), received);
         }
         catch (Exception ex)
         {
             TryDeleteFile(partPath);
-            return Fail(UpdateDownloadOutcome.NetworkError, "意外异常：" + ex.Message, received);
+            return Fail(UpdateDownloadOutcome.NetworkError, L10n.F("Msg_Update_UnexpectedError", ex.Message), received);
         }
     }
 

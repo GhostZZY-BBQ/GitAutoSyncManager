@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using GasM.Core.Data;
 using GasM.Core.App;
+using GasM.Core.Localization;
 
 namespace GasM.Core.Update;
 
@@ -48,9 +49,9 @@ public sealed class UpdateManager : IDisposable
         Action<ProcessStartInfo>? helperLauncher = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (string.IsNullOrWhiteSpace(owner)) throw new ArgumentException("仓库属主不能为空", nameof(owner));
-        if (string.IsNullOrWhiteSpace(repo)) throw new ArgumentException("仓库名不能为空", nameof(repo));
-        if (string.IsNullOrWhiteSpace(appDirectory)) throw new ArgumentException("应用目录不能为空", nameof(appDirectory));
+        if (string.IsNullOrWhiteSpace(owner)) throw new ArgumentException(L10n.T("Msg_Update_NotEmptyOwner"), nameof(owner));
+        if (string.IsNullOrWhiteSpace(repo)) throw new ArgumentException(L10n.T("Msg_Update_NotEmptyRepo"), nameof(repo));
+        if (string.IsNullOrWhiteSpace(appDirectory)) throw new ArgumentException(L10n.T("Msg_Update_NotEmptyAppDir"), nameof(appDirectory));
         _settings = settings;
         _owner = owner.Trim();
         _repo = repo.Trim();
@@ -85,7 +86,7 @@ public sealed class UpdateManager : IDisposable
         }
         catch (Exception ex)
         {
-            return new UpdateCheckResult(UpdateCheckOutcome.NetworkError, null, "检查异常：" + ex.Message, DateTimeOffset.UtcNow);
+            return new UpdateCheckResult(UpdateCheckOutcome.NetworkError, null, L10n.F("Msg_Update_CheckException", ex.Message), DateTimeOffset.UtcNow);
         }
     }
 
@@ -111,7 +112,7 @@ public sealed class UpdateManager : IDisposable
         ArgumentNullException.ThrowIfNull(release);
 
         if (string.IsNullOrWhiteSpace(release.DownloadAssetUrl))
-            return new UpdateDownloadResult(UpdateDownloadOutcome.NetworkError, null, 0, "发布不含任何可下载资源");
+            return new UpdateDownloadResult(UpdateDownloadOutcome.NetworkError, null, 0, L10n.T("Msg_Update_NoDownloadAsset"));
 
         string assetName = DeriveAssetName(release);
         string safeTag = SanitizeFileName(release.TagName);
@@ -134,7 +135,7 @@ public sealed class UpdateManager : IDisposable
                 TryDeleteFile(result.FilePath);
                 return new UpdateDownloadResult(
                     UpdateDownloadOutcome.VerificationFailed, null, result.BytesReceived,
-                    "完整性校验失败：" + verify.Error);
+                    L10n.F("Msg_Update_IntegrityFailed", verify.Error ?? ""));
             }
             return result;
         }
@@ -157,12 +158,12 @@ public sealed class UpdateManager : IDisposable
         {
             if (download.FilePath is null)
                 return Task.FromResult(new UpdateInstallResult(
-                    UpdateInstallOutcome.Failed, "下载文件路径缺失，无法安装", null, null));
+                    UpdateInstallOutcome.Failed, L10n.T("Msg_Update_DownloadPathMissing"), null, null));
             return installer.InstallZipAsync(download.FilePath, release.Version, _requestShutdown ?? (() => { }), ct);
         }
         if (download.FilePath is null)
             return Task.FromResult(new UpdateInstallResult(
-                UpdateInstallOutcome.Failed, "下载文件路径缺失，无法安装", null, null));
+                UpdateInstallOutcome.Failed, L10n.T("Msg_Update_DownloadPathMissing"), null, null));
         return Task.FromResult(installer.Handoff(assetName, download.FilePath));
     }
 

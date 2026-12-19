@@ -4,9 +4,10 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:GasM.App"
+        xmlns:loc="clr-namespace:GasM.App"
         mc:Ignorable="d"
         Title="Git Auto Sync Manager"
-        Width="1180" Height="680" MinWidth="1020" MinHeight="540"
+        Width="1280" Height="700" MinWidth="1120" MinHeight="560"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource PageBackgroundBrush}"
         FontFamily="Microsoft YaHei UI, Segoe UI"
@@ -34,19 +35,19 @@
                            Text="v1.0.0"/>
                 <StackPanel Margin="0,6,0,0">
                     <RadioButton x:Name="NavDashboard" Style="{StaticResource NavItemStyle}"
-                                 GroupName="MainNav" Content="工作台"
+                                 GroupName="MainNav" Content="{loc:Loc Nav_Dashboard}"
                                  IsChecked="True" Checked="OnNavDashboardChecked"/>
                     <RadioButton x:Name="NavRepos" Style="{StaticResource NavItemStyle}"
-                                 GroupName="MainNav" Content="仓库管理"
+                                 GroupName="MainNav" Content="{loc:Loc Nav_Repos}"
                                  Checked="OnNavReposChecked"/>
                     <RadioButton x:Name="NavHistory" Style="{StaticResource NavItemStyle}"
-                                 GroupName="MainNav" Content="同步历史"
+                                 GroupName="MainNav" Content="{loc:Loc Nav_History}"
                                  Checked="OnNavHistoryChecked"/>
                     <RadioButton x:Name="NavLog" Style="{StaticResource NavItemStyle}"
-                                 GroupName="MainNav" Content="运行日志"
+                                 GroupName="MainNav" Content="{loc:Loc Nav_Log}"
                                  Checked="OnNavLogChecked"/>
                     <RadioButton x:Name="NavSettings" Style="{StaticResource NavItemStyle}"
-                                 GroupName="MainNav" Content="设置"
+                                 GroupName="MainNav" Content="{loc:Loc Nav_Settings}"
                                  Checked="OnNavSettingsChecked"/>
                 </StackPanel>
             </DockPanel>
@@ -81,12 +82,12 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                        <TextBlock Text="工作台" Style="{StaticResource PageTitleTextStyle}"/>
-                        <TextBlock Text="仓库状态总览与上传控制；关窗藏入托盘，自动扫描在程序运行期间持续工作，退出后不再执行"
-                                   Margin="0,6,0,0" FontSize="12"
+                        <TextBlock Text="{loc:Loc Dash_Title}" Style="{StaticResource PageTitleTextStyle}"/>
+                        <TextBlock Text="{loc:Loc Dash_Subtitle}"
+                                   Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap"
                                    Foreground="{StaticResource TextSecondaryBrush}"/>
                     </StackPanel>
-                    <Button Grid.Column="1" Content="刷新" Padding="12,0"
+                    <Button Grid.Column="1" Content="{loc:Loc Common_Refresh}" Padding="12,0"
                             VerticalAlignment="Center" Click="OnDashboardRefreshClick"/>
                 </Grid>
 
@@ -95,34 +96,34 @@
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,12,0" Padding="16,12">
                         <StackPanel>
                             <TextBlock x:Name="DashTotalText" Style="{StaticResource StatNumberTextStyle}" Text="0"/>
-                            <TextBlock Text="总仓库" Style="{StaticResource StatLabelTextStyle}"/>
+                            <TextBlock Text="{loc:Loc Dash_Total}" Style="{StaticResource StatLabelTextStyle}"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,12,0" Padding="16,12">
                         <StackPanel>
                             <TextBlock x:Name="DashWatchingText" Style="{StaticResource StatNumberTextStyle}"
                                        Foreground="{StaticResource SuccessTextBrush}" Text="0"/>
-                            <TextBlock Text="就绪" Style="{StaticResource StatLabelTextStyle}"/>
+                            <TextBlock Text="{loc:Loc Dash_Ready}" Style="{StaticResource StatLabelTextStyle}"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,12,0" Padding="16,12">
                         <StackPanel>
                             <TextBlock x:Name="DashPausedText" Style="{StaticResource StatNumberTextStyle}"
                                        Foreground="{StaticResource WarningTextBrush}" Text="0"/>
-                            <TextBlock Text="已暂停" Style="{StaticResource StatLabelTextStyle}"/>
+                            <TextBlock Text="{loc:Loc Dash_Paused}" Style="{StaticResource StatLabelTextStyle}"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,12,0" Padding="16,12">
                         <StackPanel>
                             <TextBlock x:Name="DashAbnormalText" Style="{StaticResource StatNumberTextStyle}"
                                        Foreground="{StaticResource DangerTextBrush}" Text="0"/>
-                            <TextBlock Text="异常" Style="{StaticResource StatLabelTextStyle}"/>
+                            <TextBlock Text="{loc:Loc Dash_Abnormal}" Style="{StaticResource StatLabelTextStyle}"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource CardBorderStyle}" Padding="16,12">
                         <StackPanel>
                             <TextBlock x:Name="DashAheadText" Style="{StaticResource StatNumberTextStyle}" Text="0"/>
-                            <TextBlock Text="未推送提交" Style="{StaticResource StatLabelTextStyle}"/>
+                            <TextBlock Text="{loc:Loc Dash_Ahead}" Style="{StaticResource StatLabelTextStyle}"/>
                         </StackPanel>
                     </Border>
                 </UniformGrid>
@@ -137,7 +138,7 @@
                     <!-- 仓库概览 -->
                     <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,12,0">
                         <DockPanel Margin="16,12,16,10">
-                            <TextBlock DockPanel.Dock="Top" Text="仓库概览"
+                            <TextBlock DockPanel.Dock="Top" Text="{loc:Loc Dash_Overview}"
                                        Style="{StaticResource SectionTitleTextStyle}" Margin="0,0,0,8"/>
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <ItemsControl x:Name="DashRepoList" Margin="0,2">
@@ -207,13 +208,13 @@
                         <!-- 上传控制卡（v3：统一流程——扫描→安全检查→自动提交→推送；一键上传 + 自动扫描状态与进度） -->
                         <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Padding="16,12" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="上传" Style="{StaticResource SectionTitleTextStyle}" Margin="0,0,0,10"/>
-                                <Button x:Name="UploadAllButton" Content="一键上传全部" Style="{StaticResource PrimaryButton}"
+                                <TextBlock Text="{loc:Loc Dash_Upload}" Style="{StaticResource SectionTitleTextStyle}" Margin="0,0,0,10"/>
+                                <Button x:Name="UploadAllButton" Content="{loc:Loc Dash_UploadAll}" Style="{StaticResource PrimaryButton}"
                                         Height="40" FontSize="14" Click="OnUploadAllClick"
-                                        ToolTip="立即扫描全部启用仓库：有变化 → 自动提交并推送；无变化 → 无需上传。不弹框，结果见下方与「最近活动」"/>
+                                        ToolTip="{loc:Loc Dash_UploadAllTip}"/>
                                 <Grid Margin="0,14,0,0">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="70"/>
+                                        <ColumnDefinition Width="96"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
@@ -221,24 +222,24 @@
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
-                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="自动扫描" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc Dash_Scan}" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
                                     <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Margin="0,4,0,4">
-                                        <CheckBox x:Name="DashScanCheck" Content="开启" VerticalAlignment="Center"
+                                        <CheckBox x:Name="DashScanCheck" Content="{loc:Loc Dash_ScanEnabled}" VerticalAlignment="Center"
                                                   Click="OnDashScanClick"
-                                                  ToolTip="开启后按设定间隔自动扫描上传全部启用仓库；取消勾选即暂停，可随时恢复"/>
+                                                  ToolTip="{loc:Loc Dash_ScanTip}"/>
                                         <TextBlock x:Name="UploadScheduleText" Style="{StaticResource BodyTextStyle}"
                                                    Margin="10,0,0,0" VerticalAlignment="Center"
                                                    Text="—" TextTrimming="CharacterEllipsis"
-                                                   ToolTip="自动扫描状态：间隔与下次扫描时间"/>
+                                                   ToolTip="{loc:Loc Dash_ScheduleTip}"/>
                                     </StackPanel>
-                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="待上传" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
-                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="UploadAheadText" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,4" Text="—" TextTrimming="CharacterEllipsis" ToolTip="全部仓库未推送提交总数（本地 git 计数，不联网）"/>
-                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="上次上传" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
-                                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="UploadLastRunText" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,4" Text="—" TextTrimming="CharacterEllipsis" ToolTip="最近一次上传的时间、结果与摘要"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc Dash_Pending}" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="UploadAheadText" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,4" Text="—" TextTrimming="CharacterEllipsis" ToolTip="{loc:Loc Dash_PendingTip}"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Loc Dash_LastUpload}" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="UploadLastRunText" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,4" Text="—" TextTrimming="CharacterEllipsis" ToolTip="{loc:Loc Dash_LastUploadTip}"/>
                                 </Grid>
                                 <Border Margin="0,12,0,0" BorderBrush="{StaticResource RowSeparatorBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
                                     <TextBlock x:Name="UploadProgressText" Style="{StaticResource SecondaryTextStyle}"
-                                               TextWrapping="Wrap" Text="尚未上传。点击“一键上传全部”立即扫描上传；开启自动扫描后按间隔自动执行"/>
+                                               TextWrapping="Wrap" Text="{loc:Loc Dash_ProgressDefault}"/>
                                 </Border>
                             </StackPanel>
                         </Border>
@@ -246,7 +247,7 @@
                         <!-- 最近活动 -->
                         <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}">
                         <DockPanel Margin="16,12,16,10">
-                            <TextBlock DockPanel.Dock="Top" Text="最近活动"
+                            <TextBlock DockPanel.Dock="Top" Text="{loc:Loc Dash_Recent}"
                                        Style="{StaticResource SectionTitleTextStyle}" Margin="0,0,0,8"/>
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <ItemsControl x:Name="DashRecentList" Margin="0,2">
@@ -303,17 +304,17 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                        <TextBlock Text="仓库管理" Style="{StaticResource PageTitleTextStyle}"/>
-                        <TextBlock Text="上传统一为「扫描变化 → 安全检查 → 自动提交 → 推送」；文件变化不会自动上传，需一键上传或开启自动扫描"
-                                   Margin="0,6,0,0" FontSize="12"
+                        <TextBlock Text="{loc:Loc Repos_Title}" Style="{StaticResource PageTitleTextStyle}"/>
+                        <TextBlock Text="{loc:Loc Repos_Subtitle}"
+                                   Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap"
                                    Foreground="{StaticResource TextSecondaryBrush}"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal"
                                 VerticalAlignment="Center" HorizontalAlignment="Right">
-                        <CheckBox x:Name="AutostartCheck" Content="开机启动"
+                        <CheckBox x:Name="AutostartCheck" Content="{loc:Loc Repos_Autostart}"
                                   Margin="0,0,18,0" VerticalAlignment="Center"
                                   Click="OnAutostartClick"/>
-                        <Button Content="添加仓库" Style="{StaticResource PrimaryButton}"
+                        <Button Content="{loc:Loc Repos_Add}" Style="{StaticResource PrimaryButton}"
                                 Click="OnAddRepoClick"/>
                     </StackPanel>
                 </Grid>
@@ -332,10 +333,10 @@
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="84"/>
+                                                    <ColumnDefinition Width="104"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="100"/>
-                                                    <ColumnDefinition Width="56"/>
+                                                    <ColumnDefinition Width="80"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
 
@@ -389,24 +390,24 @@
 
                                                 <!-- 启用开关（真实持久化设置；v3 已取消每仓库自动提交/自动推送开关） -->
                                                 <CheckBox Grid.Column="4" x:Name="EnabledCheck"
-                                                          Content="启用"
+                                                          Content="{loc:Loc Repo_Enabled}"
                                                           IsChecked="{Binding Enabled, Mode=OneWay}"
                                                           VerticalAlignment="Center" Click="OnCheckboxClick"/>
 
                                                 <!-- 操作按钮 -->
                                                 <StackPanel Grid.Column="5" Orientation="Horizontal"
                                                             VerticalAlignment="Center">
-                                                    <Button Content="上传" Padding="8,0"
+                                                    <Button Content="{loc:Loc Repo_Upload}" Padding="8,0"
                                                             Click="OnUploadRepoClick"
-                                                            ToolTip="扫描该仓库：有变化 → 自动提交并推送；无变化 → 无需上传；远程领先时阻止并提示"/>
-                                                    <Button Content="移除" Padding="10,0" Margin="6,0,0,0"
+                                                            ToolTip="{loc:Loc Repo_UploadTip}"/>
+                                                    <Button Content="{loc:Loc Repo_Remove}" Padding="10,0" Margin="6,0,0,0"
                                                             Style="{StaticResource DangerButton}"
                                                             Click="OnRemoveClick"/>
-                                                    <Button Content="打开目录" Padding="10,0" Margin="6,0,0,0"
+                                                    <Button Content="{loc:Loc Repo_OpenFolder}" Padding="10,0" Margin="6,0,0,0"
                                                             Click="OnOpenFolderClick"/>
-                                                    <Button Content="Gitignore 优化" Padding="10,0" Margin="6,0,0,0"
+                                                    <Button Content="{loc:Loc Repo_GitignoreOptimize}" Padding="10,0" Margin="6,0,0,0"
                                                             Click="OnGitignoreOptimizeClick"
-                                                            ToolTip="扫描项目类型，合并缺失的安全 .gitignore 规则（保留原规则与注释、去重、应用前备份、git check-ignore 验证；不自动取消跟踪/删除/提交/推送）"/>
+                                                            ToolTip="{loc:Loc Repo_GitignoreOptimizeTip}"/>
                                                 </StackPanel>
                                             </Grid>
                                         </Border>
@@ -415,7 +416,7 @@
                             </ItemsControl>
                         </ScrollViewer>
                         <TextBlock x:Name="EmptyReposText" Visibility="Collapsed"
-                                   Text="暂无仓库，点击右上角“添加仓库”开始管理"
+                                   Text="{loc:Loc Repos_Empty}"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                    FontSize="13" Foreground="{StaticResource TextTertiaryBrush}"/>
                     </Grid>
@@ -432,13 +433,13 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0" Text="同步历史"
+                    <TextBlock Grid.Column="0" Text="{loc:Loc History_Title}"
                                Style="{StaticResource PageTitleTextStyle}"
                                VerticalAlignment="Center"/>
-                    <ComboBox Grid.Column="1" x:Name="HistoryRepoFilter" Width="170" Height="32"
+                    <ComboBox Grid.Column="1" x:Name="HistoryRepoFilter" Width="200" Height="32"
                               Margin="0,0,12,0" VerticalAlignment="Center"
                               SelectionChanged="OnHistoryFilterChanged"/>
-                    <Button Grid.Column="2" Content="刷新" Padding="12,0"
+                    <Button Grid.Column="2" Content="{loc:Loc Common_Refresh}" Padding="12,0"
                             VerticalAlignment="Center" Click="OnHistoryRefreshClick"/>
                 </Grid>
 
@@ -453,17 +454,17 @@
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="138"/>
-                                    <ColumnDefinition Width="110"/>
-                                    <ColumnDefinition Width="88"/>
+                                    <ColumnDefinition Width="150"/>
+                                    <ColumnDefinition Width="140"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="时间" FontSize="12" FontWeight="SemiBold"
+                                <TextBlock Grid.Column="0" Text="{loc:Loc History_Time}" FontSize="12" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextSecondaryBrush}"/>
-                                <TextBlock Grid.Column="1" Text="仓库" FontSize="12" FontWeight="SemiBold"
+                                <TextBlock Grid.Column="1" Text="{loc:Loc History_Repo}" FontSize="12" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextSecondaryBrush}"/>
-                                <TextBlock Grid.Column="2" Text="类型" FontSize="12" FontWeight="SemiBold"
+                                <TextBlock Grid.Column="2" Text="{loc:Loc History_Type}" FontSize="12" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextSecondaryBrush}"/>
-                                <TextBlock Grid.Column="3" Text="消息" FontSize="12" FontWeight="SemiBold"
+                                <TextBlock Grid.Column="3" Text="{loc:Loc History_Message}" FontSize="12" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextSecondaryBrush}"/>
                             </Grid>
                         </Border>
@@ -472,7 +473,7 @@
                         <Border DockPanel.Dock="Bottom" x:Name="LoadMorePanel" Visibility="Collapsed"
                                 BorderBrush="{StaticResource RowSeparatorBrush}" BorderThickness="0,1,0,0"
                                 Padding="0,8">
-                            <Button Content="加载更多" Padding="14,0" HorizontalAlignment="Center"
+                            <Button Content="{loc:Loc History_LoadMore}" Padding="14,0" HorizontalAlignment="Center"
                                     Click="OnLoadMoreClick"/>
                         </Border>
 
@@ -487,8 +488,8 @@
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="138"/>
-                                                        <ColumnDefinition Width="110"/>
-                                                        <ColumnDefinition Width="88"/>
+                                                        <ColumnDefinition Width="150"/>
+                                                        <ColumnDefinition Width="140"/>
                                                         <ColumnDefinition Width="*"/>
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock Grid.Column="0" Text="{Binding TimeText}"
@@ -523,7 +524,7 @@
                                 </ItemsControl>
                             </ScrollViewer>
                             <TextBlock x:Name="EmptyHistoryText" Visibility="Collapsed"
-                                       Text="暂无历史记录"
+                                       Text="{loc:Loc History_Empty}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                        FontSize="13" Foreground="{StaticResource TextTertiaryBrush}"/>
                         </Grid>
@@ -542,17 +543,17 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0" Text="运行日志"
+                    <TextBlock Grid.Column="0" Text="{loc:Loc Log_Title}"
                                Style="{StaticResource PageTitleTextStyle}"
                                VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="1" x:Name="LogFilePathText" Margin="16,0,16,0"
                                FontSize="11" VerticalAlignment="Center"
                                Foreground="{StaticResource TextTertiaryBrush}"
                                TextTrimming="CharacterEllipsis" HorizontalAlignment="Stretch"/>
-                    <Button Grid.Column="2" Content="打开日志目录" Padding="12,0"
+                    <Button Grid.Column="2" Content="{loc:Loc Log_OpenDir}" Padding="12,0"
                             VerticalAlignment="Center" Margin="0,0,10,0"
                             Click="OnOpenLogDirectoryClick"/>
-                    <Button Grid.Column="3" Content="刷新" Padding="12,0"
+                    <Button Grid.Column="3" Content="{loc:Loc Common_Refresh}" Padding="12,0"
                             VerticalAlignment="Center" Click="OnLogRefreshClick"/>
                 </Grid>
 
@@ -562,7 +563,7 @@
                         BorderThickness="1" SnapsToDevicePixels="True">
                     <DockPanel Margin="12,10,12,12">
                         <TextBlock DockPanel.Dock="Top" Margin="4,0,0,8"
-                                   Text="显示日志文件尾部内容（最多 128 KB / 120 行），页面可见时每 5 秒自动刷新"
+                                   Text="{loc:Loc Log_Hint}"
                                    FontSize="11" Foreground="{StaticResource TextTertiaryBrush}"/>
                         <TextBox x:Name="LogBox" IsReadOnly="True" IsTabStop="False"
                                  VerticalContentAlignment="Top" TextWrapping="NoWrap"
@@ -576,21 +577,44 @@
             <DockPanel x:Name="SettingsView" Margin="24,20,24,14" Visibility="Collapsed">
 
                 <Grid DockPanel.Dock="Top">
-                    <TextBlock Text="设置" Style="{StaticResource PageTitleTextStyle}"
+                    <TextBlock Text="{loc:Loc Settings_Title}" Style="{StaticResource PageTitleTextStyle}"
                                VerticalAlignment="Center"/>
                 </Grid>
 
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,16,0,0">
                     <StackPanel>
 
+                        <!-- 语言 / Language：切换立即生效并保存到现有 SettingsRepository -->
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="16,14" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="{loc:Loc Settings_LanguageTitle}" Style="{StaticResource SectionTitleTextStyle}"
+                                           Margin="0,0,0,4"/>
+                                <TextBlock Text="{loc:Loc Settings_LanguageDesc}" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,12"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="130"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc Settings_LanguageLabel}"
+                                               Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
+                                    <ComboBox Grid.Column="1" x:Name="LanguageBox" Width="220" HorizontalAlignment="Left"
+                                              VerticalAlignment="Center" SelectionChanged="OnLanguageSelectionChanged">
+                                        <ComboBoxItem x:Name="LanguageZhItem" Content="{loc:Loc LangOptionZh}" Tag="zh-CN"/>
+                                        <ComboBoxItem x:Name="LanguageEnItem" Content="{loc:Loc LangOptionEn}" Tag="en"/>
+                                    </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
                         <!-- 关于：版本与数据文件位置（真实路径） -->
                         <Border Style="{StaticResource CardBorderStyle}" Padding="16,14" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="关于" Style="{StaticResource SectionTitleTextStyle}"
+                                <TextBlock Text="{loc:Loc About_Title}" Style="{StaticResource SectionTitleTextStyle}"
                                            Margin="0,0,0,10"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="110"/>
+                                        <ColumnDefinition Width="130"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
@@ -598,16 +622,16 @@
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
-                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="当前版本"
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc About_Version}"
                                                Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
                                     <TextBlock Grid.Row="0" Grid.Column="1" x:Name="SetVersionText"
                                                Style="{StaticResource BodyTextStyle}" Margin="0,4,0,4"/>
-                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="数据库文件"
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc About_Db}"
                                                Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
                                     <TextBlock Grid.Row="1" Grid.Column="1" x:Name="SetDbPathText"
                                                Style="{StaticResource MonoTextStyle}" TextWrapping="Wrap"
                                                Margin="0,4,0,4" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="日志文件"
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Loc About_Log}"
                                                Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
                                     <TextBlock Grid.Row="2" Grid.Column="1" x:Name="SetLogPathText"
                                                Style="{StaticResource MonoTextStyle}" TextWrapping="Wrap"
@@ -619,9 +643,9 @@
                         <!-- 上传：自动扫描上传（v3：固定间隔是唯一计划模式；一键上传无需设置） -->
                         <Border Style="{StaticResource CardBorderStyle}" Padding="16,14" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="上传" Style="{StaticResource SectionTitleTextStyle}"
+                                <TextBlock Text="{loc:Loc Dash_Upload}" Style="{StaticResource SectionTitleTextStyle}"
                                            Margin="0,0,0,4"/>
-                                <TextBlock Text="自动扫描上传：按设定间隔扫描全部启用仓库，有变化自动提交并推送，无变化跳过（不空提交）。需程序运行中（含托盘）；退出后不执行。错过的间隔不补执行；上次扫描仍在运行时跳过本次触发。"
+                                <TextBlock Text="{loc:Loc Upload_Desc}"
                                            FontSize="12" TextWrapping="Wrap"
                                            Foreground="{StaticResource TextSecondaryBrush}"
                                            Margin="0,0,0,12"/>
@@ -629,10 +653,10 @@
                                 <!-- 当前状态（实时读取设置与调度器状态） -->
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="130"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="当前状态"
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc Settings_CurrentStatus}"
                                                Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
                                     <TextBlock Grid.Column="1" x:Name="UploadModeText"
                                                Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
@@ -642,42 +666,42 @@
                                 <!-- 自动扫描开关 -->
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="130"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="自动扫描"
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc Settings_AutoScan}"
                                                Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
                                     <CheckBox Grid.Column="1" x:Name="ScheduledEnabledCheck"
-                                              Content="启用自动扫描上传" VerticalAlignment="Center"/>
+                                              Content="{loc:Loc Settings_EnableAutoScan}" VerticalAlignment="Center"/>
                                 </Grid>
 
                                 <!-- 扫描间隔（v3：固定间隔是唯一模式；选项 1/2/5/10/30/60/120 分钟，默认 60） -->
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="92"/>
-                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="130"/>
+                                        <ColumnDefinition Width="150"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="间隔"
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc Settings_Interval}"
                                                Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
-                                    <ComboBox x:Name="UploadIntervalBox" Width="120" HorizontalAlignment="Left"
-                                              VerticalAlignment="Center" ToolTip="自动扫描间隔">
-                                        <ComboBoxItem Content="1 分钟" Tag="1"/>
-                                        <ComboBoxItem Content="2 分钟" Tag="2"/>
-                                        <ComboBoxItem Content="5 分钟" Tag="5"/>
-                                        <ComboBoxItem Content="10 分钟" Tag="10"/>
-                                        <ComboBoxItem Content="30 分钟" Tag="30"/>
-                                        <ComboBoxItem Content="60 分钟" Tag="60"/>
-                                        <ComboBoxItem Content="120 分钟" Tag="120"/>
+                                    <ComboBox x:Name="UploadIntervalBox" Width="160" HorizontalAlignment="Left"
+                                              VerticalAlignment="Center" ToolTip="{loc:Loc Settings_IntervalTip}">
+                                        <ComboBoxItem Content="{loc:Loc Interval_1}" Tag="1"/>
+                                        <ComboBoxItem Content="{loc:Loc Interval_2}" Tag="2"/>
+                                        <ComboBoxItem Content="{loc:Loc Interval_5}" Tag="5"/>
+                                        <ComboBoxItem Content="{loc:Loc Interval_10}" Tag="10"/>
+                                        <ComboBoxItem Content="{loc:Loc Interval_30}" Tag="30"/>
+                                        <ComboBoxItem Content="{loc:Loc Interval_60}" Tag="60"/>
+                                        <ComboBoxItem Content="{loc:Loc Interval_120}" Tag="120"/>
                                     </ComboBox>
                                 </Grid>
 
                                 <!-- 下次扫描 / 上次扫描 / 上次上传（全部持久化真实记录） -->
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="130"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="下次扫描"
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc Settings_NextScan}"
                                                Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
                                     <TextBlock Grid.Column="1" x:Name="UploadNextRunText"
                                                Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
@@ -685,10 +709,10 @@
                                 </Grid>
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="130"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="上次扫描"
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc Settings_LastScan}"
                                                Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
                                     <TextBlock Grid.Column="1" x:Name="UploadSchedLastText"
                                                Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
@@ -696,10 +720,10 @@
                                 </Grid>
                                 <Grid Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="130"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="上次上传"
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc Settings_LastUpload}"
                                                Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
                                     <TextBlock Grid.Column="1" x:Name="SettingsUploadLastText"
                                                Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
@@ -707,9 +731,9 @@
                                 </Grid>
 
                                 <StackPanel Orientation="Horizontal">
-                                    <Button Content="保存" Style="{StaticResource PrimaryButton}"
+                                    <Button Content="{loc:Loc Common_Save}" Style="{StaticResource PrimaryButton}"
                                             Padding="16,0" Click="OnUploadSettingsSaveClick"/>
-                                    <Button Content="恢复默认" Padding="16,0" Margin="10,0,0,0"
+                                    <Button Content="{loc:Loc Common_RestoreDefaults}" Padding="16,0" Margin="10,0,0,0"
                                             Click="OnUploadSettingsResetClick"/>
                                 </StackPanel>
                             </StackPanel>
@@ -718,49 +742,49 @@
                         <!-- 检查更新：GitHub Releases（GhostZZY-BBQ/GitAutoSyncManager）；自动检查按间隔调度，ZIP 包应用内安装（备份+回滚+重启），EXE/MSI 移交用户运行 -->
                         <Border Style="{StaticResource CardBorderStyle}" Padding="16,14" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="检查更新" Style="{StaticResource SectionTitleTextStyle}"
+                                <TextBlock Text="{loc:Loc Update_Title}" Style="{StaticResource SectionTitleTextStyle}"
                                            Margin="0,0,0,4"/>
-                                <TextBlock Text="更新源：GitHub Releases（GitAutoSyncManager 官方发布渠道）。ZIP 便携包在应用内安装：自动备份当前版本，安装失败自动回滚，完成后自动重启；EXE/MSI 安装包下载并校验完整性后，需手动运行安装程序。"
+                                <TextBlock Text="{loc:Loc Update_Desc}"
                                            FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
                                            TextWrapping="Wrap" Margin="0,0,0,10"/>
 
                                 <!-- 自动检查开关 + 间隔（即时持久化） -->
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="92"/>
+                                        <ColumnDefinition Width="130"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="自动检查"
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc Update_AutoCheck}"
                                                Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"/>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                        <CheckBox x:Name="UpdateAutoCheck" Content="自动检查更新"
+                                        <CheckBox x:Name="UpdateAutoCheck" Content="{loc:Loc Update_AutoCheckUpdate}"
                                                   VerticalAlignment="Center"
                                                   Checked="OnUpdateAutoCheckChanged" Unchecked="OnUpdateAutoCheckChanged"/>
-                                        <ComboBox x:Name="UpdateIntervalBox" Width="120" Margin="12,0,0,0"
-                                                  VerticalAlignment="Center" ToolTip="自动检查间隔"
+                                        <ComboBox x:Name="UpdateIntervalBox" Width="160" Margin="12,0,0,0"
+                                                  VerticalAlignment="Center" ToolTip="{loc:Loc Update_IntervalTip}"
                                                   SelectionChanged="OnUpdateIntervalChanged">
-                                            <ComboBoxItem Content="每 6 小时" Tag="6"/>
-                                            <ComboBoxItem Content="每 12 小时" Tag="12"/>
-                                            <ComboBoxItem Content="每 24 小时" Tag="24"/>
-                                            <ComboBoxItem Content="每 3 天" Tag="72"/>
+                                            <ComboBoxItem Content="{loc:Loc Update_Every6}" Tag="6"/>
+                                            <ComboBoxItem Content="{loc:Loc Update_Every12}" Tag="12"/>
+                                            <ComboBoxItem Content="{loc:Loc Update_Every24}" Tag="24"/>
+                                            <ComboBoxItem Content="{loc:Loc Update_Every72}" Tag="72"/>
                                         </ComboBox>
                                     </StackPanel>
                                 </Grid>
                                 <TextBlock x:Name="UpdateLastCheckText" FontSize="12"
                                            Foreground="{StaticResource TextSecondaryBrush}"
-                                           Text="上次自动检查：—" Margin="0,0,0,10"/>
+                                           Text="{loc:Loc Update_LastCheckDefault}" Margin="0,0,0,10"/>
 
                                 <StackPanel Orientation="Horizontal">
-                                    <Button x:Name="SetUpdateButton" Content="检查更新" Padding="14,0"
+                                    <Button x:Name="SetUpdateButton" Content="{loc:Loc Update_Title}" Padding="14,0"
                                             Style="{StaticResource PrimaryButton}"
                                             Click="OnCheckUpdateClick"/>
-                                    <Button x:Name="SetViewReleaseButton" Content="查看发布页" Padding="14,0"
+                                    <Button x:Name="SetViewReleaseButton" Content="{loc:Loc Update_ViewRelease}" Padding="14,0"
                                             Margin="10,0,0,0" Visibility="Collapsed"
                                             Click="OnOpenUpdateLinkClick"/>
-                                    <Button x:Name="UpdateDownloadButton" Content="下载安装包" Padding="14,0"
+                                    <Button x:Name="UpdateDownloadButton" Content="{loc:Loc Update_Download}" Padding="14,0"
                                             Margin="10,0,0,0" Visibility="Collapsed"
                                             Click="OnDownloadUpdateClick"/>
-                                    <Button x:Name="UpdateInstallButton" Content="安装并重启" Padding="14,0"
+                                    <Button x:Name="UpdateInstallButton" Content="{loc:Loc Update_InstallRestart}" Padding="14,0"
                                             Margin="10,0,0,0" Visibility="Collapsed"
                                             Style="{StaticResource PrimaryButton}"
                                             Click="OnInstallUpdateClick"/>
@@ -770,7 +794,7 @@
                                 <TextBlock x:Name="SetUpdateResultText" Margin="0,10,0,0"
                                            FontSize="12.5" TextWrapping="Wrap"
                                            Foreground="{StaticResource TextBodyBrush}"
-                                           Text="尚未检查"/>
+                                           Text="{loc:Loc Update_NotChecked}"/>
                                 <TextBlock x:Name="UpdateReleaseInfoText" Margin="0,6,0,0"
                                            FontSize="12.5" TextWrapping="Wrap"
                                            Foreground="{StaticResource TextBodyBrush}"
@@ -793,30 +817,30 @@
                         <!-- 端口检测：PortScanner 只读检测（绝不结束进程） -->
                         <Border Style="{StaticResource CardBorderStyle}" Padding="16,14">
                             <StackPanel>
-                                <TextBlock Text="端口检测" Style="{StaticResource SectionTitleTextStyle}"
+                                <TextBlock Text="{loc:Loc Port_Title}" Style="{StaticResource SectionTitleTextStyle}"
                                            Margin="0,0,0,4"/>
-                                <TextBlock Text="只读检测本机端口占用（TCP/UDP 监听与所属进程）；仅报告占用情况，绝不结束任何进程"
+                                <TextBlock Text="{loc:Loc Port_Desc}"
                                            FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
                                            Margin="0,0,0,10" TextWrapping="Wrap"/>
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="端口" Style="{StaticResource BodyTextStyle}"
+                                    <TextBlock Text="{loc:Loc Port_Label}" Style="{StaticResource BodyTextStyle}"
                                                VerticalAlignment="Center" Margin="0,0,8,0"/>
                                     <TextBox x:Name="PortInput" Width="110" Height="32"
                                              VerticalContentAlignment="Center" Text="8080"/>
-                                    <Button x:Name="SetPortButton" Content="检测端口" Padding="14,0"
+                                    <Button x:Name="SetPortButton" Content="{loc:Loc Port_Detect}" Padding="14,0"
                                             Margin="10,0,0,0" Click="OnDetectPortClick"/>
-                                    <Button x:Name="SetScanPortsButton" Content="扫描常用端口" Padding="14,0"
+                                    <Button x:Name="SetScanPortsButton" Content="{loc:Loc Port_ScanCommon}" Padding="14,0"
                                             Margin="10,0,0,0" Click="OnScanCommonPortsClick"/>
                                 </StackPanel>
                                 <TextBlock x:Name="PortResultText" Margin="0,10,0,0"
                                            FontSize="12.5" TextWrapping="Wrap"
                                            Foreground="{StaticResource TextBodyBrush}"
-                                           Text="输入端口后点击“检测端口”"/>
+                                           Text="{loc:Loc Port_ResultDefault}"/>
                                 <Border Margin="0,12,0,0" BorderBrush="{StaticResource RowSeparatorBrush}"
                                         BorderThickness="0,1,0,0" Padding="0,10,0,0">
                                     <TextBlock x:Name="PortScanResultText" Style="{StaticResource MonoTextStyle}"
                                                TextWrapping="Wrap"
-                                               Text="点击“扫描常用端口”查看常见开发服务端口的占用情况"/>
+                                               Text="{loc:Loc Port_ScanDefault}"/>
                                 </Border>
                             </StackPanel>
                         </Border>

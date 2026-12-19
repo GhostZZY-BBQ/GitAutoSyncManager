@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows.Media;
 using GasM.Core.App;
+using GasM.Core.Localization;
 using GasM.Core.Models;
 
 namespace GasM.App;
@@ -45,7 +46,7 @@ public sealed class RepoRow : INotifyPropertyChanged
     public int? AheadCount => _aheadCount;
 
     /// <summary>有未推送提交时显示"未推送 N"，否则空字符串。</summary>
-    public string AheadText => _aheadCount is int n && n > 0 ? $"未推送 {n}" : "";
+    public string AheadText => _aheadCount is int n && n > 0 ? L10n.F("Repo_UnpushedCount", n) : "";
 
     /// <summary>是否显示未推送徽标（AheadText 非空）。</summary>
     public bool HasAhead => _aheadCount is int n && n > 0;
@@ -53,7 +54,7 @@ public sealed class RepoRow : INotifyPropertyChanged
     // ---------- 最后错误（RepoInfo.LastError，持久化于数据库） ----------
 
     /// <summary>最后一次错误文本（引擎写入，可能为 null/空）。</summary>
-    public string LastErrorText => string.IsNullOrWhiteSpace(_repo.LastError) ? "" : _repo.LastError!;
+    public string LastErrorText => string.IsNullOrWhiteSpace(_repo.LastError) ? "" : L10n.Runtime(_repo.LastError);
 
     /// <summary>是否显示错误行（LastErrorText 非空）。</summary>
     public bool HasError => !string.IsNullOrWhiteSpace(_repo.LastError);
@@ -87,17 +88,21 @@ public sealed class RepoRow : INotifyPropertyChanged
 
     internal static string UiStateText(RepoState s) => s switch
     {
-        RepoState.Idle => "空闲",
-        RepoState.Watching => "就绪",
-        RepoState.Debouncing => "防抖等待",
-        RepoState.Checking => "检查中",
-        RepoState.Committing => "提交中",
-        RepoState.Pushing => "推送中",
-        RepoState.Paused => "已暂停",
-        RepoState.Conflict => "冲突",
-        RepoState.Error => "错误",
+        RepoState.Idle => L10n.T("State_Idle"),
+        RepoState.Watching => L10n.T("State_Watching"),
+        RepoState.Debouncing => L10n.T("State_Debouncing"),
+        RepoState.Checking => L10n.T("State_Checking"),
+        RepoState.Committing => L10n.T("State_Committing"),
+        RepoState.Pushing => L10n.T("State_Pushing"),
+        RepoState.Paused => L10n.T("State_Paused"),
+        RepoState.Conflict => L10n.T("State_Conflict"),
+        RepoState.Error => L10n.T("State_Error"),
         _ => s.ToString(),
     };
+
+    /// <summary>语言切换后通知界面重新读取状态/计数等计算属性。</summary>
+    public void RefreshLanguage() =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
 
     /// <summary>状态文字/圆点颜色（浅色主题，仅用于表达状态）：
     /// 正常绿、进行中蓝、已暂停橙黄、冲突/错误红、其余中性灰。</summary>

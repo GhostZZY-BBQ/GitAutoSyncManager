@@ -1,5 +1,6 @@
 using System.Text;
 using GasM.Core.Git;
+using GasM.Core.Localization;
 using GasM.Core.Security;
 
 namespace GasM.Core.Gitignore;
@@ -101,13 +102,13 @@ public static class GitignoreOptimizer
 
         sb.Append('\n');
         sb.Append("# ============================================================\n");
-        sb.Append("# 以下规则由 GasM .gitignore 优化器自动合并添加。\n");
-        sb.Append("# 你原有的全部规则与注释已逐字保留在上方，未被修改。\n");
+        sb.Append(L10n.T("Msg_Gitignore_FileHeader1")).Append('\n');
+        sb.Append(L10n.T("Msg_Gitignore_FileHeader2")).Append('\n');
         sb.Append("# ============================================================\n");
 
         foreach (var group in additions.GroupBy(a => a.Section))
         {
-            sb.Append('\n').Append("# --- ").Append(group.Key).Append(" ---\n");
+            sb.Append('\n').Append("# --- ").Append(L10n.Runtime(group.Key)).Append(" ---\n");
             foreach (var a in group)
                 sb.Append(a.Rule).Append('\n');
         }
@@ -167,7 +168,7 @@ public static class GitignoreOptimizer
             //  - 应用后仍不被忽略（ignoredAfter=false）→ 无影响。
             if (!ignoredAfter || ignoredBefore)
                 continue;
-            string matched = "(组合规则)";
+            string matched = L10n.T("Msg_Gitignore_CombinedRule");
             foreach (var (rule, er) in singleMatchers)
             {
                 if (er.IsIgnoredLikeGit(file)) { matched = rule; break; }
@@ -200,7 +201,7 @@ public static class GitignoreOptimizer
                 BackupPath = null,
                 Verification = Array.Empty<GitignoreRuleVerification>(),
                 TrackedImpacts = impacts,
-                Summary = "没有可新增的规则：.gitignore 已覆盖全部建议规则。",
+                Summary = L10n.T("Msg_Gitignore_NothingToAdd"),
             };
         }
 
@@ -217,9 +218,7 @@ public static class GitignoreOptimizer
                 BackupPath = null,
                 Verification = Array.Empty<GitignoreRuleVerification>(),
                 TrackedImpacts = Array.Empty<GitignoreTrackedImpact>(),
-                Summary = ".gitignore 在生成预览之后被外部修改（或存在状态发生变化），" +
-                          "为避免覆盖你的新内容已中止写入，未做任何备份。" +
-                          "请关闭本对话框、重新打开以重新生成预览并检查后再应用。",
+                Summary = L10n.T("Msg_Gitignore_ExternalModified"),
             };
         }
 
@@ -246,7 +245,7 @@ public static class GitignoreOptimizer
             {
                 verification.Add(new GitignoreRuleVerification(a.Rule, null,
                     GitignoreRuleVerificationStatus.Unverified,
-                    "无法可靠生成样本路径（复杂 glob 或否定规则），未执行验证，不计入验证通过。"));
+                    L10n.T("Msg_Gitignore_UnverifiedReason")));
                 continue;
             }
             var res = await git.CheckIgnoreAsync(new[] { sample }, noIndex: false, ct);
@@ -258,8 +257,8 @@ public static class GitignoreOptimizer
             else
             {
                 string detail = !res.Ok
-                    ? "git check-ignore 执行失败：" + res.Error
-                    : "样本路径未被新规则忽略（可能被后续否定规则重新包含）。";
+                    ? L10n.F("Msg_Gitignore_CheckIgnoreFailed", res.Error)
+                    : L10n.T("Msg_Gitignore_SampleNotIgnored");
                 verification.Add(new GitignoreRuleVerification(a.Rule, sample,
                     GitignoreRuleVerificationStatus.Failed, detail));
             }
@@ -272,18 +271,18 @@ public static class GitignoreOptimizer
         {
             var (rolledBack, rollbackError) = RollbackWrittenGitignore(gitignorePath, backupPath);
 
-            string failedRules = string.Join("、",
+            string failedRules = string.Join(L10n.T("Msg_ListSeparatorComma"),
                 verification.Where(v => v.Status == GitignoreRuleVerificationStatus.Failed).Select(v => v.Rule));
             string summary = rolledBack
-                ? $"验证失败（{failedRules}），为避免写入错误规则已回滚" +
+                ? L10n.F("Msg_Gitignore_VerifyFailedRolledBack", failedRules) +
                   (backupPath != null
-                      ? $"，已恢复原 .gitignore；备份保留在 {backupPath}"
-                      : "，已清理本次新建的 .gitignore") +
-                  "。请检查规则后重试。"
-                : $"验证失败（{failedRules}），为避免写入错误规则尝试回滚，但回滚失败（{rollbackError}）：" +
-                  $".gitignore 当前为写入后的状态（新规则未通过验证）" +
-                  (backupPath != null ? $"；备份保留在 {backupPath}" : string.Empty) +
-                  "。请手动检查处理 .gitignore。";
+                      ? L10n.F("Msg_Gitignore_RestoredBackup", backupPath)
+                      : L10n.T("Msg_Gitignore_CleanedNew")) +
+                  L10n.T("Msg_Gitignore_CheckAndRetry")
+                : L10n.F("Msg_Gitignore_VerifyFailedRollbackFailed", failedRules, rollbackError ?? L10n.T("Msg_Upload_UnknownError")) +
+                  L10n.T("Msg_Gitignore_CurrentWritten") +
+                  (backupPath != null ? L10n.F("Msg_Gitignore_BackupKept", backupPath) : string.Empty) +
+                  L10n.T("Msg_Gitignore_ManualFix");
             return new GitignoreApplyResult
             {
                 Written = false,
@@ -392,21 +391,21 @@ public static class GitignoreOptimizer
         IReadOnlyList<GitignoreTrackedImpact> trackedImpacts)
     {
         var sb = new StringBuilder();
-        sb.Append($"新增 {plan.Additions.Count} 条规则");
+        sb.Append(L10n.F("Msg_Gitignore_AddedRules", plan.Additions.Count));
         if (plan.AlreadyPresentCount > 0)
-            sb.Append($"，跳过重复 {plan.AlreadyPresentCount} 条");
+            sb.Append(L10n.F("Msg_Gitignore_SkippedDuplicates", plan.AlreadyPresentCount));
         if (verification.Count > 0)
         {
             int ok = verification.Count(v => v.Status == GitignoreRuleVerificationStatus.Verified);
             int unverified = verification.Count(v => v.Status == GitignoreRuleVerificationStatus.Unverified);
-            sb.Append($"；git check-ignore 验证通过 {ok}");
+            sb.Append(L10n.F("Msg_Gitignore_VerifiedCount", ok));
             if (unverified > 0)
-                sb.Append($"、未验证 {unverified}（无法生成样本，不计入通过）");
+                sb.Append(L10n.F("Msg_Gitignore_UnverifiedCount", unverified));
         }
         if (backupPath != null)
-            sb.Append($"；原文件已备份到 {backupPath}");
+            sb.Append(L10n.F("Msg_Gitignore_BackupAt", backupPath));
         if (trackedImpacts.Count > 0)
-            sb.Append($"；注意：{trackedImpacts.Count} 个已跟踪文件命中新规则（未自动取消跟踪，请自行决定）");
+            sb.Append(L10n.F("Msg_Gitignore_TrackedHitSummary", trackedImpacts.Count));
         return sb.ToString();
     }
 

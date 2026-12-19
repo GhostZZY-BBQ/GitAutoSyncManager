@@ -7,6 +7,7 @@ using System.Windows.Threading;
 using System.Text;
 using GasM.Core.App;
 using GasM.Core.Data;
+using GasM.Core.Localization;
 using GasM.Core.Models;
 using GasM.Core.Net;
 using GasM.Core.Update;
@@ -32,6 +33,12 @@ public partial class MainWindow : Window
     private readonly JsonLineLogger _logger;
     private readonly Dictionary<long, RepoRow> _rowsById = new();
     private readonly List<Bridge> _bridges = new();
+    /// <summary>代码隐藏设置的界面文本（键 + 参数）：语言切换时统一按当前语言重算。</summary>
+    private readonly Dictionary<System.Windows.Controls.TextBlock, (string Key, object?[] Args)> _localizedTexts = new();
+    /// <summary>来自 Core 的运行时原始消息：语言切换时经统一翻译器重新呈现。</summary>
+    private readonly Dictionary<System.Windows.Controls.TextBlock, string> _runtimeTexts = new();
+    /// <summary>结果为动态组合文本（含本地化片段）：语言切换时重新计算。</summary>
+    private readonly Dictionary<System.Windows.Controls.TextBlock, Func<string>> _dynamicTexts = new();
 
     // ---------- 工作台 ----------
     private readonly ObservableCollection<HistoryRow> _dashRecentRows = new();
@@ -73,6 +80,11 @@ public partial class MainWindow : Window
     private UpdateReleaseInfo? _pendingRelease;
     private string? _downloadedFilePath;
     private bool _installIsHandoff; // true：下载的是 EXE/MSI，"安装"按钮移交用户运行安装程序
+    private UpdateCheckResult? _lastUpdateCheckResult;
+    private bool _hasUpdateCheckResult;
+    private UpdateDownloadResult? _lastDownloadResult;
+    private UpdateReleaseInfo? _lastDownloadRelease;
+    private UpdateInstallResult? _lastInstallResult;
 
     /// <summary>托盘"退出"时置 true，关窗才真正退出（默认关窗藏入托盘）。</summary>
     public bool AllowClose { get; set; }
@@ -82,6 +94,7 @@ public partial class MainWindow : Window
     public MainWindow(EngineHost host, JsonLineLogger logger, UploadService uploadService, UploadScheduler uploadScheduler)
     {
         InitializeComponent();
+        L10n.LanguageChanged += OnLanguageChanged;
         _host = host;
         _logger = logger;
         _uploadService = uploadService;
@@ -122,6 +135,7 @@ public partial class MainWindow : Window
         catch { }
         SetDbPathText.Text = _host.DatabasePath;
         SetLogPathText.Text = _logger.CurrentFilePath;
+        SelectLanguageItem(L10n.Current);
 
         _isReady = true;
         RefreshDashboard();
@@ -162,11 +176,106 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        L10n.LanguageChanged -= OnLanguageChanged;
         StopLogAutoRefresh();
         try { _dashboardTimer?.Stop(); } catch { }
         try { _updateAutoTimer?.Stop(); } catch { }
         base.OnClosed(e);
     }
+
+    // ---------- 语言切换（即时生效，无需重启） ----------
+
+    /// <summary>把指定语言代码选中到设置页语言下拉（不匹配时回退第一项=简体中文）。</summary>
+    private void SelectLanguageItem(string code)
+    {
+        foreach (object item in LanguageBox.Items)
+        {
+            if (item is ComboBoxItem ci && ci.Tag as string == code)
+            {
+                if (!ReferenceEquals(LanguageBox.SelectedItem, ci)) LanguageBox.SelectedItem = ci;
+                return;
+            }
+        }
+        if (LanguageBox.SelectedIndex != 0) LanguageBox.SelectedIndex = 0;
+    }
+
+    private void OnLanguageSelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (!_isReady) return;
+        if (LanguageBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        try
+        {
+            string applied = L10n.SaveToSettings(_host.Settings, tag);
+            SelectLanguageItem(applied);
+        }
+        catch (Exception ex)
+        {
+            LogWarn("保存界面语言失败", ex);
+            SelectLanguageItem(L10n.Current);
+        }
+    }
+
+    /// <summary>语言实际切换后：重算代码隐藏设置的全部动态文本（XAML 绑定由 L10n.Instance 自动刷新）。</summary>
+    private void OnLanguageChanged()
+    {
+        if (!_isReady) return;
+        try
+        {
+            SelectLanguageItem(L10n.Current);
+            foreach (var (tb, entry) in _localizedTexts)
+                tb.Text = L10n.F(entry.Key, entry.Args);
+            foreach (var (tb, raw) in _runtimeTexts)
+                tb.Text = L10n.Runtime(raw);
+            foreach (var (tb, build) in _dynamicTexts)
+                tb.Text = build();
+            foreach (RepoRow row in _rowsById.Values) row.RefreshLanguage();
+            UpdateStatusBar();
+            UpdateAheadTotal();
+            RefreshDashboard();
+            RefreshUploadCard();
+            RefreshUploadSettingsCard();
+            RefreshUpdateSettingsUi();
+            RefreshUpdateLastCheckText();
+            if (_hasUpdateCheckResult && _lastUpdateCheckResult != null) RenderUpdateResult(_lastUpdateCheckResult);
+            if (_lastDownloadRelease != null && _lastDownloadResult != null) RenderDownloadResult(_lastDownloadRelease, _lastDownloadResult);
+            if (_lastInstallResult != null && UpdateDownloadStatusText.Visibility == Visibility.Visible)
+                UpdateDownloadStatusText.Text = L10n.Runtime(_lastInstallResult.Message ?? L10n.T("Update_InstallSubmitted"));
+            PopulateHistoryFilter();
+            RefreshHistory();
+            if (LogView.Visibility == Visibility.Visible) RefreshLogTail();
+        }
+        catch { /* 应用正在退出或宿主已停止：忽略刷新失败 */ }
+    }
+
+    /// <summary>按本地化键设置界面文本并登记；语言切换时自动以当前语言重算。</summary>
+    private void SetText(System.Windows.Controls.TextBlock tb, string key, params object?[] args)
+    {
+        _runtimeTexts.Remove(tb);
+        _dynamicTexts.Remove(tb);
+        _localizedTexts[tb] = (key, args);
+        tb.Text = L10n.F(key, args);
+    }
+
+    /// <summary>显示 Core 运行时消息（按当前语言经统一翻译器呈现），语言切换时自动重译。</summary>
+    private void SetRuntimeText(System.Windows.Controls.TextBlock tb, string rawMessage)
+    {
+        _localizedTexts.Remove(tb);
+        _dynamicTexts.Remove(tb);
+        _runtimeTexts[tb] = rawMessage;
+        tb.Text = L10n.Runtime(rawMessage);
+    }
+
+    /// <summary>设置动态组合文本（含本地化片段）；语言切换时重新调用构建器。</summary>
+    private void SetDynamicText(System.Windows.Controls.TextBlock tb, Func<string> build)
+    {
+        _localizedTexts.Remove(tb);
+        _runtimeTexts.Remove(tb);
+        _dynamicTexts[tb] = build;
+        tb.Text = build();
+    }
+
+    /// <summary>按本地化键设置任意文本控件（下拉项/按钮/字符串输出）。</summary>
+    private static string Loc(string key, params object?[] args) => L10n.F(key, args);
 
     // ---------- 列表构建与事件桥接 ----------
 
@@ -244,7 +353,7 @@ public partial class MainWindow : Window
         }
         string logName = "";
         try { logName = Path.GetFileName(_logger.CurrentFilePath); } catch { }
-        StatusBarText.Text = $"共 {total} 个仓库 · 就绪 {watching} · 已暂停 {paused} · 异常 {abnormal} · 日志: {logName}";
+        StatusBarText.Text = L10n.F("Status_Bar", total, watching, paused, abnormal, logName);
     }
 
     // ---------- 页面导航（五页） ----------
@@ -342,7 +451,7 @@ public partial class MainWindow : Window
         foreach (RepoRow row in _rowsById.Values)
             if (row.AheadCount is int n) sum += n;
         DashAheadText.Text = sum.ToString();
-        UploadAheadText.Text = sum > 0 ? $"{sum} 个提交" : "无";
+        UploadAheadText.Text = sum > 0 ? L10n.F("Upload_AheadCount", sum) : L10n.T("Upload_AheadNone");
     }
 
     /// <summary>异步刷新全部仓库的未推送计数（本地 git 计算，不联网）；完成后更新统计卡。</summary>
@@ -375,7 +484,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Log("ERROR", "添加仓库失败", new { repo.Path, error = ex.Message });
-            MessageBox.Show(this, "添加仓库失败: " + ex.Message, "Git Auto Sync Manager",
+            MessageBox.Show(this, L10n.F("AddRepo_Failed", ex.Message), "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -394,7 +503,7 @@ public partial class MainWindow : Window
         {
             _logger.Log("ERROR", "设置开机启动失败", new { error = ex.Message });
             AutostartCheck.IsChecked = !want; // 回滚显示
-            MessageBox.Show(this, "设置开机启动失败: " + ex.Message, "Git Auto Sync Manager",
+            MessageBox.Show(this, L10n.F("Autostart_Failed", ex.Message), "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -409,7 +518,7 @@ public partial class MainWindow : Window
         RepoRow? row = RowOf(sender);
         if (row == null) return;
         MessageBoxResult r = MessageBox.Show(this,
-            $"移除仓库“{row.Name}”？\n（仅移除管理记录与历史，不会删除任何文件）",
+            L10n.F("RemoveRepo_Confirm", row.Name),
             "Git Auto Sync Manager", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (r != MessageBoxResult.Yes) return;
         try
@@ -456,7 +565,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Log("ERROR", "更新仓库设置失败", new { row.Name, error = ex.Message });
-            MessageBox.Show(this, "更新设置失败: " + ex.Message, "Git Auto Sync Manager",
+            MessageBox.Show(this, L10n.F("UpdateRepo_Failed", ex.Message), "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -468,12 +577,12 @@ public partial class MainWindow : Window
     {
         if (!UploadAllButton.IsEnabled) return;
         UploadAllButton.IsEnabled = false;
-        UploadProgressText.Text = "正在开始上传…";
+        SetText(UploadProgressText, "Upload_Starting");
         _logger.Log("INFO", "用户操作: 一键上传", null);
         try
         {
             UploadSummary summary = await _uploadService.UploadAllAsync(UploadTrigger.Manual);
-            UploadProgressText.Text = FormatUploadSummary(summary);
+            ShowUploadSummary(summary);
             _logger.Log("INFO", "一键上传完成", new
             {
                 summary.Total,
@@ -484,7 +593,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            UploadProgressText.Text = "上传失败：" + ex.Message;
+            SetText(UploadProgressText, "Upload_FailedWith", ex.Message);
             _logger.Log("ERROR", "一键上传失败", new { error = ex.Message });
         }
         finally
@@ -537,15 +646,15 @@ public partial class MainWindow : Window
             if (DashScanCheck.IsChecked != scheduledEnabled) DashScanCheck.IsChecked = scheduledEnabled;
             if (!scheduledEnabled)
             {
-                UploadScheduleText.Text = "已暂停";
+                UploadScheduleText.Text = L10n.T("Upload_SchedulePaused");
             }
             else
             {
                 int minutes = ReadIntervalMinutes(settings);
                 DateTime? next = _uploadScheduler.NextRun;
                 UploadScheduleText.Text = next is { } t
-                    ? $"每 {minutes} 分钟 · 下次 {t:MM-dd HH:mm}"
-                    : $"每 {minutes} 分钟 · 下次 —";
+                    ? L10n.F("Upload_ScheduleEvery", minutes, t.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture))
+                    : L10n.F("Upload_ScheduleEveryNoNext", minutes);
             }
 
             string lastUpload = FormatLastUpload(settings);
@@ -590,18 +699,23 @@ public partial class MainWindow : Window
     private static string FormatLastUpload(SettingsRepository settings)
     {
         string? at = settings.Get("upload.last.at");
-        if (at == null || !TryParseIsoDt(at, out DateTime t)) return "尚未上传";
-        string trigger = settings.Get("upload.last.trigger", "manual") == "scheduled" ? "自动" : "手动";
-        string result = settings.Get("upload.last.result") ?? "—";
+        if (at == null || !TryParseIsoDt(at, out DateTime t)) return L10n.T("Upload_LastNever");
+        string trigger = settings.Get("upload.last.trigger", "manual") == "scheduled"
+            ? L10n.T("Upload_TriggerScheduled") : L10n.T("Upload_TriggerManual");
+        string result = L10n.Runtime(settings.Get("upload.last.result") ?? "—");
         string? summary = settings.Get("upload.last.summary");
-        string summaryText = string.IsNullOrEmpty(summary) ? "" : $"（{summary}）";
-        return $"{trigger} · {t.ToLocalTime():MM-dd HH:mm:ss} · {result}{summaryText}";
+        string summaryText = string.IsNullOrEmpty(summary) ? "" : L10n.F("Upload_SummaryParen", L10n.Runtime(summary));
+        return L10n.F("Upload_LastLine", trigger, t.ToLocalTime().ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture), result, summaryText);
     }
 
-    private static string FormatUploadSummary(UploadSummary s)
+    private void ShowUploadSummary(UploadSummary s)
     {
-        if (s.Total == 0) return s.Outcomes.Count > 0 ? s.Outcomes[0].Message : "没有可上传的仓库";
-        return $"上传完成：{s.Success} 成功 / {s.Skipped} 跳过 / {s.Failed} 失败";
+        if (s.Total == 0)
+        {
+            SetRuntimeText(UploadProgressText, s.Outcomes.Count > 0 ? s.Outcomes[0].Message : L10n.T("Upload_SummaryZero"));
+            return;
+        }
+        SetText(UploadProgressText, "Upload_SummaryDone", s.Success, s.Skipped, s.Failed);
     }
 
     /// <summary>上传服务历史事件：镜像到 JSONL 日志，并刷新工作台最近活动与同步历史。</summary>
@@ -627,7 +741,7 @@ public partial class MainWindow : Window
         {
             Dispatcher.BeginInvoke(() =>
             {
-                try { UploadProgressText.Text = text; }
+                try { SetRuntimeText(UploadProgressText, text); }
                 catch { /* 应用正在退出 */ }
             });
         }
@@ -649,16 +763,16 @@ public partial class MainWindow : Window
             SelectIntervalItem(minutes);
 
             // 当前状态：每 N 分钟自动扫描 / 未启用
-            UploadModeText.Text = enabled ? $"每 {minutes} 分钟自动扫描" : "未启用";
+            UploadModeText.Text = enabled ? L10n.F("Upload_ModeEvery", minutes) : L10n.T("Upload_ModeDisabled");
             DateTime? nextRun = _uploadScheduler?.NextRun;
             UploadNextRunText.Text = enabled && nextRun is DateTime nr
-                ? $"下次扫描：{nr:MM-dd HH:mm:ss}"
+                ? L10n.F("Upload_NextScanAt", nr.ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
                 : "—";
             string lastResult = settings.Get("upload.scheduled.last_result", "");
             if (lastResult == "") UploadSchedLastText.Text = "—";
             else if (TryParseIsoDt(settings.Get("upload.scheduled.last_run_at", ""), out DateTime lastDt))
-                UploadSchedLastText.Text = $"{lastResult} · {lastDt:MM-dd HH:mm:ss}";
-            else UploadSchedLastText.Text = lastResult;
+                UploadSchedLastText.Text = $"{L10n.Runtime(lastResult)} · {lastDt.ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}";
+            else UploadSchedLastText.Text = L10n.Runtime(lastResult);
 
             RefreshUploadCard();
         }
@@ -686,7 +800,7 @@ public partial class MainWindow : Window
         int minutes = SelectedIntervalMinutes();
         if (minutes <= 0)
         {
-            MessageBox.Show(this, "请选择扫描间隔",
+            MessageBox.Show(this, L10n.T("Upload_IntervalRequired"),
                 "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -709,7 +823,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             LogWarn("保存自动扫描设置失败", ex);
-            MessageBox.Show(this, "保存失败: " + ex.Message, "Git Auto Sync Manager",
+            MessageBox.Show(this, L10n.F("Upload_SaveFailed", ex.Message), "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -724,7 +838,7 @@ public partial class MainWindow : Window
     private void OnUploadSettingsResetClick(object sender, RoutedEventArgs e)
     {
         MessageBoxResult r = MessageBox.Show(this,
-            "恢复自动扫描设置为默认？\n（自动扫描关闭 · 间隔 60 分钟）",
+            L10n.T("Upload_ResetConfirm"),
             "Git Auto Sync Manager", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (r != MessageBoxResult.Yes) return;
         try
@@ -749,7 +863,7 @@ public partial class MainWindow : Window
     {
         long? keep = _historyRepoFilter;
         HistoryRepoFilter.Items.Clear();
-        HistoryRepoFilter.Items.Add("全部仓库");
+        HistoryRepoFilter.Items.Add(L10n.T("History_All"));
         _filterRepoIds.Clear();
         try
         {
@@ -853,7 +967,7 @@ public partial class MainWindow : Window
             TimeText = e.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss"),
             RepoName = e.RepoId is long rid && names.TryGetValue(rid, out string? n) ? n : "—",
             KindText = HistoryRow.KindLabel(e.Kind),
-            Message = e.Message,
+            Message = L10n.Runtime(e.Message),
             Detail = e.Detail,
             KindBrush = text,
             KindBackground = bg,
@@ -904,7 +1018,7 @@ public partial class MainWindow : Window
         {
             string path = _logger.CurrentFilePath;
             LogFilePathText.Text = path;
-            LogBox.Text = File.Exists(path) ? ReadTail(path, LogTailBytes, LogTailLines) : "（日志文件尚未生成）";
+            LogBox.Text = File.Exists(path) ? ReadTail(path, LogTailBytes, LogTailLines) : L10n.T("Log_NotGenerated");
             LogBox.ScrollToEnd();
         }
         catch (Exception ex) { LogWarn("读取运行日志失败", ex); }
@@ -950,7 +1064,7 @@ public partial class MainWindow : Window
         _pendingRelease = null;
         _downloadedFilePath = null;
         _installIsHandoff = false;
-        SetUpdateResultText.Text = "正在检查更新…";
+        SetUpdateResultText.Text = L10n.T("Update_Checking");
         try
         {
             UpdateCheckResult result = await manager.CheckAsync(isAuto: false);
@@ -965,7 +1079,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Log("ERROR", "检查更新失败", new { error = ex.Message });
-            SetUpdateResultText.Text = "检查更新失败：" + ex.Message;
+            SetUpdateResultText.Text = L10n.F("Update_CheckFailed", ex.Message);
         }
         finally
         {
@@ -975,6 +1089,8 @@ public partial class MainWindow : Window
 
     private void RenderUpdateResult(UpdateCheckResult result)
     {
+        _lastUpdateCheckResult = result;
+        _hasUpdateCheckResult = true;
         UpdateReleaseInfoText.Visibility = Visibility.Collapsed;
         UpdateReleaseNotesText.Visibility = Visibility.Collapsed;
         switch (result.Outcome)
@@ -982,22 +1098,24 @@ public partial class MainWindow : Window
             case UpdateCheckOutcome.Success when result.Release is { } release:
                 string latest = FormatVersion(release.Version);
                 string published = release.PublishedAt is { } t
-                    ? $"，发布于 {t.ToLocalTime():yyyy-MM-dd HH:mm}"
+                    ? L10n.F("Update_PublishedAt", t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
                     : "";
                 if (result.IsUpdateAvailable(_currentVersion))
                 {
                     SetUpdateResultText.Text =
-                        $"发现新版本 {latest}（当前 {_currentVersionText}）{published}。" +
-                        (release.Prerelease ? "（预发布版本）" : "");
+                        L10n.F("Update_Available", latest, _currentVersionText, published) +
+                        (release.Prerelease ? L10n.T("Update_PrereleaseFlag") : "");
                     _pendingRelease = release;
                     UpdateReleaseInfoText.Text =
-                        $"最新版本 {latest}（当前 {_currentVersionText}）· " +
-                        (release.PublishedAt is { } pt ? $"发布于 {pt.ToLocalTime():yyyy-MM-dd HH:mm}" : "发布日期未知") +
-                        (release.Prerelease ? " · 预发布版本" : "");
+                        L10n.F("Update_InfoHead", latest, _currentVersionText,
+                            release.PublishedAt is { } pt
+                                ? L10n.F("Update_ReleaseInfoPublished", pt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
+                                : L10n.T("Update_PublishedUnknown")) +
+                        (release.Prerelease ? L10n.T("Update_PrereleaseDot") : "");
                     UpdateReleaseInfoText.Visibility = Visibility.Visible;
                     if (!string.IsNullOrWhiteSpace(release.Body))
                     {
-                        UpdateReleaseNotesText.Text = "Release 说明：\n" + release.Body.Trim();
+                        UpdateReleaseNotesText.Text = L10n.F("Update_ReleaseNotes", release.Body.Trim());
                         UpdateReleaseNotesText.Visibility = Visibility.Visible;
                     }
                     if (!string.IsNullOrWhiteSpace(release.HtmlUrl))
@@ -1012,19 +1130,19 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    SetUpdateResultText.Text = $"已是最新版本（最新发布 {latest}）{published}";
-                    UpdateReleaseInfoText.Text = $"最新发布 {latest}{published}";
+                    SetUpdateResultText.Text = L10n.F("Update_UpToDate", latest, published);
+                    UpdateReleaseInfoText.Text = L10n.F("Update_LatestRelease", latest, published);
                     UpdateReleaseInfoText.Visibility = Visibility.Visible;
                 }
                 break;
             case UpdateCheckOutcome.NotFound:
-                SetUpdateResultText.Text = "更新仓库存在，但尚未发布任何 Release";
+                SetUpdateResultText.Text = L10n.T("Update_NotFound");
                 break;
             case UpdateCheckOutcome.NetworkError:
-                SetUpdateResultText.Text = "无法连接更新源（网络异常）：" + result.ErrorDetail;
+                SetUpdateResultText.Text = L10n.F("Update_NetworkError", L10n.Runtime(result.ErrorDetail));
                 break;
             default:
-                SetUpdateResultText.Text = "更新源响应异常：" + result.ErrorDetail;
+                SetUpdateResultText.Text = L10n.F("Update_ResponseError", L10n.Runtime(result.ErrorDetail));
                 break;
         }
     }
@@ -1050,8 +1168,8 @@ public partial class MainWindow : Window
             UpdateAutoCheck.IsChecked = s.AutoCheckEnabled;
             SelectUpdateIntervalItem(UpdateSettings.ClampIntervalHours(s.IntervalHours));
             UpdateLastCheckText.Text = s.LastCheckUtc is { } last
-                ? $"上次自动检查：{last.ToLocalTime():yyyy-MM-dd HH:mm} · 间隔 {UpdateSettings.ClampIntervalHours(s.IntervalHours)} 小时"
-                : "上次自动检查：—";
+                ? L10n.F("Update_LastAutoCheck", last.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), UpdateSettings.ClampIntervalHours(s.IntervalHours))
+                : L10n.T("Update_LastAutoCheckNone");
         }
         catch (Exception ex) { LogWarn("读取更新设置失败", ex); }
     }
@@ -1125,8 +1243,8 @@ public partial class MainWindow : Window
         {
             UpdateSettings s = manager.ReadSettings();
             UpdateLastCheckText.Text = s.LastCheckUtc is { } last
-                ? $"上次自动检查：{last.ToLocalTime():yyyy-MM-dd HH:mm} · 间隔 {UpdateSettings.ClampIntervalHours(s.IntervalHours)} 小时"
-                : "上次自动检查：—";
+                ? L10n.F("Update_LastAutoCheck", last.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), UpdateSettings.ClampIntervalHours(s.IntervalHours))
+                : L10n.T("Update_LastAutoCheckNone");
         }
         catch { }
     }
@@ -1158,7 +1276,7 @@ public partial class MainWindow : Window
         UpdateProgressBar.Visibility = Visibility.Visible;
         UpdateProgressBar.Value = 0;
         UpdateDownloadStatusText.Visibility = Visibility.Visible;
-        UpdateDownloadStatusText.Text = "正在准备下载…";
+        UpdateDownloadStatusText.Text = L10n.T("Update_DownloadPreparing");
         try
         {
             var progress = new Progress<UpdateDownloadProgress>(p =>
@@ -1174,47 +1292,55 @@ public partial class MainWindow : Window
                 bytes = result.BytesReceived,
                 detail = result.ErrorDetail,
             });
-            switch (result.Outcome)
-            {
-                case UpdateDownloadOutcome.Success when result.FilePath is { } path:
-                    _downloadedFilePath = path;
-                    UpdateProgressBar.Value = 100;
-                    if (IsZipAsset(release))
-                    {
-                        UpdateDownloadStatusText.Text =
-                            "下载完成，完整性校验通过（大小 / SHA256 / ZIP 结构）。点击「安装并重启」开始安装：" +
-                            "当前版本将自动备份，安装失败自动回滚，完成后自动重启。";
-                        _installIsHandoff = false;
-                        UpdateInstallButton.Content = "安装并重启";
-                        UpdateInstallButton.Visibility = Visibility.Visible;
-                    }
-                    else
-                    {
-                        UpdateDownloadStatusText.Text = "下载完成，完整性校验通过。请手动运行安装程序完成更新。";
-                        _installIsHandoff = true;
-                        UpdateInstallButton.Content = "运行安装程序";
-                        UpdateInstallButton.Visibility = Visibility.Visible;
-                    }
-                    break;
-                case UpdateDownloadOutcome.Success:
-                    UpdateDownloadStatusText.Text = "下载完成但文件路径缺失，请重试。";
-                    break;
-                default:
-                    UpdateProgressBar.Value = 0;
-                    UpdateDownloadStatusText.Text =
-                        $"下载失败（{DescribeDownloadOutcome(result.Outcome)}）：" + result.ErrorDetail;
-                    break;
-            }
+            _lastDownloadRelease = release;
+            _lastDownloadResult = result;
+            RenderDownloadResult(release, result);
         }
         catch (Exception ex)
         {
             _logger.Log("ERROR", "更新包下载失败", new { error = ex.Message });
-            UpdateDownloadStatusText.Text = "下载异常：" + ex.Message;
+            UpdateDownloadStatusText.Text = L10n.F("Update_DownloadException", ex.Message);
         }
         finally
         {
             SetUpdateButton.IsEnabled = true;
             UpdateDownloadButton.IsEnabled = true;
+        }
+    }
+
+    /// <summary>下载结果展示（成功/校验失败/路径缺失）；语言切换时重新渲染（保持已下载状态与按钮）。</summary>
+    private void RenderDownloadResult(UpdateReleaseInfo release, UpdateDownloadResult result)
+    {
+        switch (result.Outcome)
+        {
+            case UpdateDownloadOutcome.Success when result.FilePath is { } path:
+                _downloadedFilePath = path;
+                UpdateProgressBar.Value = 100;
+                if (IsZipAsset(release))
+                {
+                    UpdateDownloadStatusText.Text = L10n.T("Update_DownloadZipSuccess");
+                    _installIsHandoff = false;
+                    UpdateInstallButton.Content = L10n.T("Update_InstallRestart");
+                    UpdateInstallButton.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    UpdateDownloadStatusText.Text = L10n.T("Update_DownloadExeSuccess");
+                    _installIsHandoff = true;
+                    UpdateInstallButton.Content = L10n.T("Update_RunInstaller");
+                    UpdateInstallButton.Visibility = Visibility.Visible;
+                }
+                break;
+            case UpdateDownloadOutcome.Success:
+                _downloadedFilePath = null;
+                UpdateDownloadStatusText.Text = L10n.T("Update_DownloadPathMissing");
+                break;
+            default:
+                _downloadedFilePath = null;
+                UpdateProgressBar.Value = 0;
+                UpdateDownloadStatusText.Text =
+                    L10n.F("Update_DownloadFailed", DescribeDownloadOutcome(result.Outcome), L10n.Runtime(result.ErrorDetail));
+                break;
         }
     }
 
@@ -1227,12 +1353,12 @@ public partial class MainWindow : Window
             if (_installIsHandoff)
             {
                 Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
-                UpdateDownloadStatusText.Text = "已启动安装程序，请按安装程序提示完成更新。";
+                UpdateDownloadStatusText.Text = L10n.T("Update_InstallerStarted");
                 _logger.Log("INFO", "更新安装程序已移交用户运行", new { file = path });
                 return;
             }
 
-            UpdateDownloadStatusText.Text = "正在安装…（备份当前版本后，应用退出并由辅助进程完成交换与重启）";
+            UpdateDownloadStatusText.Text = L10n.T("Update_Installing");
             var download = new UpdateDownloadResult(UpdateDownloadOutcome.Success, path, 0, null);
             UpdateInstallResult result = await manager.InstallAsync(release, download);
             _logger.Log("INFO", "更新安装已发起", new
@@ -1241,7 +1367,8 @@ public partial class MainWindow : Window
                 message = result.Message,
                 backup = result.BackupPath,
             });
-            UpdateDownloadStatusText.Text = result.Message ?? "安装请求已提交";
+            _lastInstallResult = result;
+            UpdateDownloadStatusText.Text = L10n.Runtime(result.Message ?? L10n.T("Update_InstallSubmitted"));
             if (result.Outcome == UpdateInstallOutcome.Failed)
             {
                 UpdateInstallButton.IsEnabled = true;
@@ -1253,7 +1380,8 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Log("ERROR", "更新安装失败", new { error = ex.Message });
-            UpdateDownloadStatusText.Text = "安装失败：" + ex.Message;
+            _lastInstallResult = null;
+            UpdateDownloadStatusText.Text = L10n.F("Update_InstallFailed", ex.Message);
             UpdateInstallButton.IsEnabled = true;
             UpdateDownloadButton.IsEnabled = true;
             SetUpdateButton.IsEnabled = true;
@@ -1273,10 +1401,10 @@ public partial class MainWindow : Window
 
     private static string DescribeDownloadOutcome(UpdateDownloadOutcome outcome) => outcome switch
     {
-        UpdateDownloadOutcome.NetworkError => "网络异常",
-        UpdateDownloadOutcome.DiskError => "磁盘写入错误",
-        UpdateDownloadOutcome.SizeMismatch => "大小不符",
-        UpdateDownloadOutcome.VerificationFailed => "完整性校验失败",
+        UpdateDownloadOutcome.NetworkError => L10n.T("DownloadOutcome_NetworkError"),
+        UpdateDownloadOutcome.DiskError => L10n.T("DownloadOutcome_DiskError"),
+        UpdateDownloadOutcome.SizeMismatch => L10n.T("DownloadOutcome_SizeMismatch"),
+        UpdateDownloadOutcome.VerificationFailed => L10n.T("DownloadOutcome_VerificationFailed"),
         _ => outcome.ToString(),
     };
 
@@ -1287,10 +1415,10 @@ public partial class MainWindow : Window
         if (p.TotalBytes is > 0)
         {
             double pct = Math.Clamp(p.ReceivedBytes * 100.0 / p.TotalBytes.Value, 0, 100);
-            string eta = p.Eta is { } t ? $" · 剩余 {FormatSpan(t)}" : "";
-            return $"{pct:F1}% · {received} / {FormatBytes(p.TotalBytes.Value)} · {speed}{eta}";
+            string eta = p.Eta is { } t ? L10n.F("Update_EtaSuffix", FormatSpan(t)) : "";
+            return string.Create(CultureInfo.InvariantCulture, $"{pct:F1}% · {received} / {FormatBytes(p.TotalBytes.Value)} · {speed}{eta}");
         }
-        return $"已接收 {received} · {speed}";
+        return L10n.F("Update_ReceivedOnly", received, speed);
     }
 
     private static string FormatBytes(long bytes)
@@ -1301,9 +1429,9 @@ public partial class MainWindow : Window
     }
 
     private static string FormatSpan(TimeSpan t) =>
-        t.TotalHours >= 1 ? $"{(int)t.TotalHours} 小时 {t.Minutes} 分"
-        : t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} 分 {t.Seconds} 秒"
-        : $"{Math.Max(1, t.Seconds)} 秒";
+        t.TotalHours >= 1 ? L10n.F("Duration_HoursMinutes", (int)t.TotalHours, t.Minutes)
+        : t.TotalMinutes >= 1 ? L10n.F("Duration_MinutesSeconds", (int)t.TotalMinutes, t.Seconds)
+        : L10n.F("Duration_Seconds", Math.Max(1, t.Seconds));
 
     private static string FormatVersion(UpdateVersion v) =>
         v.Prerelease is string pre ? $"v{v.Major}.{v.Minor}.{v.Patch}-{pre}" : $"v{v.Major}.{v.Minor}.{v.Patch}";
@@ -1315,7 +1443,7 @@ public partial class MainWindow : Window
         string text = PortInput.Text.Trim();
         if (!int.TryParse(text, out int port) || port < 1 || port > 65535)
         {
-            PortResultText.Text = "端口号无效：请输入 1–65535 之间的整数";
+            SetText(PortResultText, "Port_Invalid");
             return;
         }
         try
@@ -1323,20 +1451,24 @@ public partial class MainWindow : Window
             IReadOnlyList<PortListenerInfo> listeners = _portScanner.FindByPort(port);
             if (listeners.Count == 0)
             {
-                PortResultText.Text = $"端口 {port} 空闲（无 TCP/UDP 进程监听）";
+                SetText(PortResultText, "Port_Free", port);
             }
             else
             {
-                var lines = listeners.Select(l =>
-                    $"{l.Protocol} {l.LocalAddress}:{l.Port} — {DescribeOwner(l)}");
-                PortResultText.Text = $"端口 {port} 被占用：\n" + string.Join("\n", lines);
+                var captured = listeners.ToList();
+                SetDynamicText(PortResultText, () =>
+                {
+                    var lines = captured.Select(l =>
+                        $"{l.Protocol} {l.LocalAddress}:{l.Port} — {DescribeOwner(l)}");
+                    return L10n.F("Port_InUse", port, string.Join("\n", lines));
+                });
             }
             _logger.Log("INFO", "端口检测", new { port, listeners = listeners.Count });
         }
         catch (Exception ex)
         {
             LogWarn("端口检测失败", ex);
-            PortResultText.Text = "检测失败：" + ex.Message;
+            SetText(PortResultText, "Port_DetectFailed", ex.Message);
         }
     }
 
@@ -1350,25 +1482,29 @@ public partial class MainWindow : Window
                 .ToList();
             if (hits.Count == 0)
             {
-                PortScanResultText.Text = "常用端口均空闲：" + string.Join(", ", CommonPorts);
+                SetText(PortScanResultText, "Port_CommonAllFree", string.Join(", ", CommonPorts));
             }
             else
             {
-                var lines = hits.Select(l =>
-                    $"端口 {l.Port,5} · {l.Protocol} · {l.LocalAddress} → {DescribeOwner(l)}");
-                PortScanResultText.Text = string.Join(Environment.NewLine, lines);
+                var captured = hits.ToList();
+                SetDynamicText(PortScanResultText, () =>
+                {
+                    var lines = captured.Select(l =>
+                        L10n.F("Port_CommonLine", l.Port, l.Protocol, l.LocalAddress, DescribeOwner(l)));
+                    return string.Join(Environment.NewLine, lines);
+                });
             }
             _logger.Log("INFO", "常用端口扫描", new { occupied = hits.Count });
         }
         catch (Exception ex)
         {
             LogWarn("端口扫描失败", ex);
-            PortScanResultText.Text = "扫描失败：" + ex.Message;
+            SetText(PortScanResultText, "Port_ScanFailed", ex.Message);
         }
     }
 
     private static string DescribeOwner(PortListenerInfo l) =>
-        l.ProcessId is int pid ? $"PID {pid}（{l.ProcessName ?? "未知进程"}）" : "PID 未知";
+        l.ProcessId is int pid ? L10n.F("Port_OwnerPid", pid, l.ProcessName ?? L10n.T("Port_UnknownProcess")) : L10n.T("Port_PidUnknown");
 
     // ---------- 日志 ----------
 

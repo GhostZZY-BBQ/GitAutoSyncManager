@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Threading;
 using GasM.Core.App;
 using GasM.Core.Data;
+using GasM.Core.Localization;
 using GasM.Core.Sync;
 using GasM.Core.Upload;
 using GasM.Core.Update;
@@ -38,7 +39,7 @@ public partial class App : System.Windows.Application
         if (!_instanceLock.IsPrimary)
         {
             _instanceLock.RequestActivationOfPrimary();
-            MessageBox.Show("Git Auto Sync Manager 已在运行，请查看系统托盘。",
+            MessageBox.Show(L10n.T("App_AlreadyRunning"),
                 "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
             return;
@@ -72,6 +73,8 @@ public partial class App : System.Windows.Application
             // 3) 引擎宿主：加载数据库，启动所有 Enabled 仓库的引擎（重启恢复）
             EngineHost host = await EngineHost.OpenAsync(AppPaths.GetDatabasePath(baseDir));
             _host = host;
+            // 2.8) 界面语言：读取持久化设置并应用（缺失/无效值回退简体中文）；必须在创建托盘与主窗口之前
+            L10n.LoadFromSettings(host.Settings);
 
             // 3.5) 上传服务 + 定时上传调度器（v2：推送的唯一出口；仅程序运行中含托盘时有效）
             _uploadService = new UploadService(host, _logger);
@@ -102,7 +105,7 @@ public partial class App : System.Windows.Application
         {
             _logger?.Log("ERROR", "启动失败", new { error = ex.Message, detail = ex.ToString() });
             CleanupTray();
-            MessageBox.Show("启动失败: " + ex.Message, "Git Auto Sync Manager",
+            MessageBox.Show(L10n.F("App_StartupFailed", ex.Message), "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown();
         }

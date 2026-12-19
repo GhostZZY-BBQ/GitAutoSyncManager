@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using GasM.Core.Localization;
 
 namespace GasM.Core.Update;
 
@@ -72,34 +73,34 @@ public static class UpdateIntegrity
         try
         {
             if (!File.Exists(filePath))
-                return UpdateVerificationResult.Fail("更新包文件不存在");
+                return UpdateVerificationResult.Fail(L10n.T("Msg_Update_PackageMissing"));
 
             FileInfo info = new FileInfo(filePath);
             if (info.Length == 0)
-                return UpdateVerificationResult.Fail("更新包文件为空（0 字节）");
+                return UpdateVerificationResult.Fail(L10n.T("Msg_Update_PackageEmpty"));
 
             if (expectedSizeBytes is > 0 && info.Length != expectedSizeBytes.Value)
                 return UpdateVerificationResult.Fail(
-                    $"更新包大小不符：期望 {expectedSizeBytes.Value} 字节，实际 {info.Length} 字节");
+                    L10n.F("Msg_Update_PackageSizeMismatch", expectedSizeBytes.Value, info.Length));
 
             if (!string.IsNullOrWhiteSpace(declaredSha256))
             {
                 string? actual = ComputeSha256(filePath);
                 if (actual is null)
-                    return UpdateVerificationResult.Fail("无法读取更新包以计算 SHA256");
+                    return UpdateVerificationResult.Fail(L10n.T("Msg_Update_CannotReadForSha"));
                 if (!string.Equals(actual, declaredSha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
                     return UpdateVerificationResult.Fail(
-                        $"SHA256 校验失败：声明 {declaredSha256.Trim().ToLowerInvariant()}，实际 {actual}");
+                        L10n.F("Msg_Update_ShaMismatch", declaredSha256.Trim().ToLowerInvariant(), actual));
             }
 
             if (isZip && !ValidateZipStructure(filePath, out string zipError))
-                return UpdateVerificationResult.Fail("ZIP 结构校验失败：" + zipError);
+                return UpdateVerificationResult.Fail(L10n.F("Msg_Update_ZipStructureFailed", zipError));
 
             return UpdateVerificationResult.Ok(info.Length);
         }
         catch (Exception ex)
         {
-            return UpdateVerificationResult.Fail("校验过程异常：" + ex.Message);
+            return UpdateVerificationResult.Fail(L10n.F("Msg_Update_VerifyException", ex.Message));
         }
     }
 
@@ -127,14 +128,14 @@ public static class UpdateIntegrity
             }
             if (entries == 0)
             {
-                error = "压缩包不含任何文件";
+                error = L10n.T("Msg_Update_ZipEmpty");
                 return false;
             }
             return true;
         }
         catch (InvalidDataException ex)
         {
-            error = "文件不是有效的 ZIP 或已损坏：" + ex.Message;
+            error = L10n.F("Msg_Update_ZipCorrupt", ex.Message);
             return false;
         }
         catch (Exception ex)

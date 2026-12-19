@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using GasM.Core.Gitignore;
+using GasM.Core.Localization;
 
 // UseWindowsForms 全局引入 System.Windows.Forms，与 WPF 的 MessageBox/Application 二义；按 AddRepoDialog 约定加别名。
 using MessageBox = System.Windows.MessageBox;
@@ -38,21 +39,21 @@ public partial class GitignoreOptimizeDialog : Window
         RepoPathText.Text = plan.RepoPath;
 
         TemplateText.Text = plan.SelectedTemplates.Count == 0
-            ? "（未匹配到任何模板）"
-            : string.Join("、", plan.SelectedTemplates.Select(t => t.DisplayName));
+            ? L10n.T("Gitignore_NoTemplate")
+            : string.Join(L10n.T("Gitignore_TemplatesJoin"), plan.SelectedTemplates.Select(t => t.DisplayName));
 
         OriginalText.Text = plan.HadOriginal
-            ? $"已存在 .gitignore（约 {CountRules(plan.OriginalContent)} 条规则）；本次有 {plan.AlreadyPresentCount} 条建议规则已覆盖，将自动去重。原有规则与注释会逐字保留。"
-            : "尚无 .gitignore；将新建一份（含检测到的项目规则）。";
+            ? L10n.F("Gitignore_OriginalExists", CountRules(plan.OriginalContent), plan.AlreadyPresentCount)
+            : L10n.T("Gitignore_NoOriginal");
 
         AdditionsHeader.Text = plan.Additions.Count == 0
-            ? "无需新增规则"
-            : $"拟新增规则（{plan.Additions.Count} 条）";
+            ? L10n.T("Gitignore_NoAdditionsHeader")
+            : L10n.F("Gitignore_AdditionsHeader", plan.Additions.Count);
 
         AdditionsPanel.Children.Clear();
         if (plan.Additions.Count == 0)
         {
-            AdditionsPanel.Children.Add(MakeHint("所有建议规则已存在于 .gitignore 中，或未检测到适用的项目模板。"));
+            AdditionsPanel.Children.Add(MakeHint(L10n.T("Gitignore_NothingToAddHint")));
         }
         else
         {
@@ -67,14 +68,14 @@ public partial class GitignoreOptimizeDialog : Window
         if (plan.RejectedDangerousRules.Count > 0)
         {
             AdditionsPanel.Children.Add(MakeHint(
-                $"安全护栏：已自动拒绝 {plan.RejectedDangerousRules.Count} 条过于宽泛的规则（如全局忽略源码扩展名、整体忽略 tests/、tools/ 等目录）："));
+                L10n.F("Gitignore_SafetyGuard", plan.RejectedDangerousRules.Count)));
             foreach (var r in plan.RejectedDangerousRules.Take(8))
                 AdditionsPanel.Children.Add(MakeRule(r, dangerous: true));
         }
 
         BackupText.Text = plan.HadOriginal
-            ? "应用前会先把原 .gitignore 备份到本机应用数据目录（%LOCALAPPDATA%\\GasM\\gitignore-backups），再写入合并结果；不会改动你已有的规则。"
-            : "无原文件需要备份；将直接新建 .gitignore。";
+            ? L10n.T("Gitignore_BackupExists")
+            : L10n.T("Gitignore_BackupNone");
 
         _canApply = plan.NeedsWrite;
         ApplyButton.IsEnabled = _canApply;
@@ -86,28 +87,27 @@ public partial class GitignoreOptimizeDialog : Window
     {
         var plan = _plan;
         if (plan == null) return;
-        TrackedText.Text = "正在分析已跟踪文件…";
+        TrackedText.Text = L10n.T("Gitignore_TrackedAnalyzing");
         try
         {
             var impacts = await GitignoreOptimizer.AnalyzeTrackedAsync(plan.RepoPath, plan);
             if (impacts.Count == 0)
             {
-                TrackedText.Text = "没有已跟踪文件会受影响，可安全应用。";
+                TrackedText.Text = L10n.T("Gitignore_TrackedNone");
                 TrackedText.Foreground = Res("SuccessTextBrush");
             }
             else
             {
-                var lines = impacts.Take(12).Select(i => $"  {i.Path}  ←  {i.MatchedRule}");
+                var lines = impacts.Take(12).Select(i => $"  {i.Path}  ←  {L10n.Runtime(i.MatchedRule)}");
                 TrackedText.Text =
-                    $"注意：{impacts.Count} 个已跟踪文件会命中新规则。git 仍会跟踪它们——本工具不会自动取消跟踪、删除或提交/推送。" +
-                    "如需让新规则对其生效，请自行执行 git rm --cached <文件>：\n" + string.Join("\n", lines) +
-                    (impacts.Count > 12 ? "\n  …" : string.Empty);
+                    L10n.F("Gitignore_TrackedHit", impacts.Count, string.Join("\n", lines)) +
+                    (impacts.Count > 12 ? L10n.T("Gitignore_TrackedMore") : string.Empty);
                 TrackedText.Foreground = Res("WarningTextBrush");
             }
         }
         catch (System.Exception ex)
         {
-            TrackedText.Text = "已跟踪文件分析失败：" + ex.Message;
+            TrackedText.Text = L10n.F("Gitignore_TrackedFailed", ex.Message);
             TrackedText.Foreground = Res("WarningTextBrush");
         }
     }
@@ -125,7 +125,7 @@ public partial class GitignoreOptimizeDialog : Window
             if (result.Written)
             {
                 // 真正写入并保留：报告成功并关闭。
-                MessageBox.Show(this, result.Summary, ".gitignore 优化完成",
+                MessageBox.Show(this, L10n.Runtime(result.Summary), L10n.T("Gitignore_AppliedTitle"),
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 DialogResult = true;
                 Close();
@@ -134,7 +134,7 @@ public partial class GitignoreOptimizeDialog : Window
             {
                 // 未应用成功（外部修改中止 / 验证失败回滚）：绝不报告成功。
                 // 保持对话框打开，让用户查看原因并自行处理。
-                MessageBox.Show(this, result.Summary, ".gitignore 未应用",
+                MessageBox.Show(this, L10n.Runtime(result.Summary), L10n.T("Gitignore_NotAppliedTitle"),
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 ApplyButton.IsEnabled = true;
             }
@@ -142,7 +142,7 @@ public partial class GitignoreOptimizeDialog : Window
         catch (System.Exception ex)
         {
             ApplyButton.IsEnabled = true;
-            MessageBox.Show(this, "应用失败：" + ex.Message, "Git Auto Sync Manager",
+            MessageBox.Show(this, L10n.F("Gitignore_ApplyFailed", ex.Message), "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -175,7 +175,7 @@ public partial class GitignoreOptimizeDialog : Window
 
     private static TextBlock MakeSectionHeader(string section) => new()
     {
-        Text = "# " + section,
+        Text = "# " + L10n.Runtime(section),
         FontSize = 12,
         FontWeight = FontWeights.SemiBold,
         Foreground = Res("PrimaryBrush"),

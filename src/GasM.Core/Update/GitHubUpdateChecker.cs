@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GasM.Core.Localization;
 
 namespace GasM.Core.Update;
 
@@ -28,8 +29,8 @@ public sealed class GitHubUpdateChecker : IDisposable
     /// <param name="apiBase">更新 API 基地址；null/空使用 https://api.github.com（本地源测试可注入）。</param>
     public GitHubUpdateChecker(string owner, string repo, HttpMessageHandler? handler = null, TimeSpan? timeout = null, string? apiBase = null)
     {
-        if (string.IsNullOrWhiteSpace(owner)) throw new ArgumentException("仓库属主不能为空", nameof(owner));
-        if (string.IsNullOrWhiteSpace(repo)) throw new ArgumentException("仓库名不能为空", nameof(repo));
+        if (string.IsNullOrWhiteSpace(owner)) throw new ArgumentException(L10n.T("Msg_Update_NotEmptyOwner"), nameof(owner));
+        if (string.IsNullOrWhiteSpace(repo)) throw new ArgumentException(L10n.T("Msg_Update_NotEmptyRepo"), nameof(repo));
         _owner = owner.Trim();
         _repo = repo.Trim();
         _timeout = timeout ?? TimeSpan.FromSeconds(15);
@@ -51,13 +52,13 @@ public sealed class GitHubUpdateChecker : IDisposable
             using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct);
             int status = (int)resp.StatusCode;
             if (status == 404)
-                return Fail(UpdateCheckOutcome.NotFound, "仓库存在但尚无发布（GitHub 返回 404）", checkedAt);
+                return Fail(UpdateCheckOutcome.NotFound, L10n.T("Msg_Update_NotFound"), checkedAt);
             if (!resp.IsSuccessStatusCode)
-                return Fail(UpdateCheckOutcome.HttpError, $"更新源返回 HTTP {status}", checkedAt);
+                return Fail(UpdateCheckOutcome.HttpError, L10n.F("Msg_Update_HttpStatus", status), checkedAt);
 
             string body = await resp.Content.ReadAsStringAsync(ct);
             if (!UpdateReleaseParser.TryParse(body, out UpdateReleaseInfo? info, out string? error))
-                return Fail(UpdateCheckOutcome.ParseError, "无法解析发布信息：" + error, checkedAt);
+                return Fail(UpdateCheckOutcome.ParseError, L10n.F("Msg_Update_ParseFailed", error ?? ""), checkedAt);
 
             return new UpdateCheckResult(UpdateCheckOutcome.Success, info, null, checkedAt);
         }
@@ -68,15 +69,15 @@ public sealed class GitHubUpdateChecker : IDisposable
         catch (OperationCanceledException)
         {
             // HttpClient.Timeout 触发的超时
-            return Fail(UpdateCheckOutcome.NetworkError, $"请求超时（{_timeout.TotalSeconds:F0} 秒）", checkedAt);
+            return Fail(UpdateCheckOutcome.NetworkError, L10n.F("Msg_Update_RequestTimeout", _timeout.TotalSeconds.ToString("F0", System.Globalization.CultureInfo.InvariantCulture)), checkedAt);
         }
         catch (HttpRequestException ex)
         {
-            return Fail(UpdateCheckOutcome.NetworkError, "网络请求失败：" + ex.Message, checkedAt);
+            return Fail(UpdateCheckOutcome.NetworkError, L10n.F("Msg_Update_NetworkRequestFailed", ex.Message), checkedAt);
         }
         catch (Exception ex)
         {
-            return Fail(UpdateCheckOutcome.NetworkError, "意外异常：" + ex.Message, checkedAt);
+            return Fail(UpdateCheckOutcome.NetworkError, L10n.F("Msg_Update_UnexpectedError", ex.Message), checkedAt);
         }
     }
 
@@ -95,7 +96,7 @@ internal static class UpdateReleaseParser
         error = null;
         if (string.IsNullOrWhiteSpace(json))
         {
-            error = "响应内容为空";
+            error = L10n.T("Msg_Update_ResponseEmpty");
             return false;
         }
 
@@ -105,18 +106,18 @@ internal static class UpdateReleaseParser
             JsonElement root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                error = "响应根节点不是对象";
+                error = L10n.T("Msg_Update_RootNotObject");
                 return false;
             }
 
             if (!TryGetString(root, "tag_name", out string? tag) || string.IsNullOrWhiteSpace(tag))
             {
-                error = "缺少 tag_name";
+                error = L10n.T("Msg_Update_MissingTag");
                 return false;
             }
             if (!UpdateVersion.TryParse(tag, out UpdateVersion version))
             {
-                error = $"tag_name 不含有效版本号: {tag}";
+                error = L10n.F("Msg_Update_TagNoVersion", tag);
                 return false;
             }
 
@@ -164,7 +165,7 @@ internal static class UpdateReleaseParser
         }
         catch (JsonException ex)
         {
-            error = "JSON 解析失败：" + ex.Message;
+            error = L10n.F("Msg_Update_JsonParseFailed", ex.Message);
             return false;
         }
     }

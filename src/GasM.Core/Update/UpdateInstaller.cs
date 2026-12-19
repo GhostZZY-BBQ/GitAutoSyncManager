@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
 using GasM.Core.App;
+using GasM.Core.Localization;
 
 namespace GasM.Core.Update;
 
@@ -44,7 +45,7 @@ public sealed class UpdateInstaller
     /// <param name="helperLauncher">辅助进程启动器（测试注入替身；null 使用 Process.Start）。</param>
     public UpdateInstaller(string appDirectory, string? updatesDirectory = null, Action<ProcessStartInfo>? helperLauncher = null)
     {
-        if (string.IsNullOrWhiteSpace(appDirectory)) throw new ArgumentException("应用目录不能为空", nameof(appDirectory));
+        if (string.IsNullOrWhiteSpace(appDirectory)) throw new ArgumentException(L10n.T("Msg_Update_NotEmptyAppDir"), nameof(appDirectory));
         _appDirectory = Path.GetFullPath(appDirectory);
         _updatesDirectory = Path.GetFullPath(updatesDirectory ?? AppPaths.GetUpdateDirectory());
         _helperLauncher = helperLauncher;
@@ -72,7 +73,7 @@ public sealed class UpdateInstaller
         try
         {
             if (!File.Exists(zipPath))
-                return Fail("更新包文件不存在: " + zipPath);
+                return Fail(L10n.F("Msg_Update_PackageNotExist", zipPath));
 
             Directory.CreateDirectory(_updatesDirectory);
             Log("install-start", $"package={Path.GetFileName(zipPath)} version=v{newVersion}");
@@ -88,7 +89,7 @@ public sealed class UpdateInstaller
             catch (Exception ex)
             {
                 TryDeleteDirectory(staging);
-                return Fail("更新包解压失败: " + ex.Message);
+                return Fail(L10n.F("Msg_Update_ExtractFailed", ex.Message));
             }
 
             // 2) 校验包结构：必须能定位 GasM.App.exe（zip 根或唯一顶层子目录）
@@ -96,7 +97,7 @@ public sealed class UpdateInstaller
             if (payloadRoot is null)
             {
                 TryDeleteDirectory(staging);
-                return Fail($"更新包中未找到 {MainExeName}（约定：安装文件位于 zip 根目录或唯一顶层子目录）");
+                return Fail(L10n.F("Msg_Update_MainExeMissing", MainExeName));
             }
 
             // 3) 备份当前版本（运行中的程序文件可读取复制；备份失败则中止，当前版本不变）
@@ -108,7 +109,7 @@ public sealed class UpdateInstaller
             catch (Exception ex)
             {
                 TryDeleteDirectory(staging);
-                return Fail("备份当前版本失败，安装已中止（当前版本未改动）: " + ex.Message);
+                return Fail(L10n.F("Msg_Update_BackupFailed", ex.Message));
             }
 
             // 4) 生成辅助脚本 + 5) 启动辅助进程（应用退出后交换文件；失败回滚；成功后重启）
@@ -137,14 +138,14 @@ public sealed class UpdateInstaller
             {
                 TryDeleteDirectory(staging);
                 TryDeleteDirectory(backup);
-                return Fail("启动更新辅助进程失败，安装已中止（当前版本未改动）: " + ex.Message);
+                return Fail(L10n.F("Msg_Update_HelperLaunchFailed", ex.Message));
             }
 
             Log("helper-launched", $"script={scriptPath} backup={backup} pid={Environment.ProcessId}");
             requestAppShutdown();
             return new UpdateInstallResult(
                 UpdateInstallOutcome.RestartScheduled,
-                "更新包已通过校验，当前版本已备份；应用退出后由辅助进程完成安装并自动重启（失败将自动回滚）",
+                L10n.T("Msg_Update_InstallScheduled"),
                 backup,
                 LogFilePath);
         }
@@ -154,7 +155,7 @@ public sealed class UpdateInstaller
         }
         catch (Exception ex)
         {
-            return Fail("安装异常: " + ex.Message);
+            return Fail(L10n.F("Msg_Update_InstallException", ex.Message));
         }
     }
 
@@ -164,7 +165,7 @@ public sealed class UpdateInstaller
         Log("handoff", $"asset={assetName} file={downloadedPath}");
         return new UpdateInstallResult(
             UpdateInstallOutcome.HandoffRequired,
-            $"{assetName} 已下载并通过完整性校验。请手动运行该安装程序完成更新（应用不会自动接管未知安装器）",
+            L10n.F("Msg_Update_Handoff", assetName),
             null,
             null);
     }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GasM.Core.Data;
+using GasM.Core.Localization;
 using GasM.Core.Sync;
 
 namespace GasM.Core.Upload;
@@ -160,7 +161,7 @@ public sealed class UploadScheduler : IDisposable
             // 2. 防重叠：上一次扫描上传仍在运行 → 跳过本次触发
             if (_service.IsGlobalRunActive)
             {
-                const string reason = "跳过：上一次扫描上传仍在运行";
+                string reason = L10n.T("Msg_Sched_OverlapSkipped");
                 Log("WARN", reason);
                 SafeSet("upload.scheduled.last_result", reason);
                 return;
@@ -189,7 +190,7 @@ public sealed class UploadScheduler : IDisposable
         catch (Exception ex)
         {
             Log("ERROR", "扫描上传触发异常", ex.Message);
-            SafeSet("upload.scheduled.last_result", "异常：" + ex.Message);
+            SafeSet("upload.scheduled.last_result", L10n.F("Msg_Sched_Error", ex.Message));
         }
     }
 
@@ -242,11 +243,11 @@ public sealed class UploadScheduler : IDisposable
 
     private static string FormatResult(UploadSummary s)
     {
-        if (s.Total == 0) return "无启用仓库";
-        string word = s.Success == s.Total ? "成功"
-            : s.Success == 0 ? (s.Failed == 0 ? "跳过" : "失败")
-            : "部分成功";
-        return $"{word}：{s.Success} 成功 / {s.Skipped} 跳过 / {s.Failed} 失败";
+        if (s.Total == 0) return L10n.T("Msg_Sched_NoEnabledRepos");
+        string word = s.Success == s.Total ? L10n.T("Msg_Result_Success")
+            : s.Success == 0 ? (s.Failed == 0 ? L10n.T("Msg_Result_Skipped") : L10n.T("Msg_Result_Failed"))
+            : L10n.T("Msg_Result_Partial");
+        return L10n.F("Msg_Sched_Result", word, s.Success, s.Skipped, s.Failed);
     }
 
     private void Log(string level, string message, object? data = null)

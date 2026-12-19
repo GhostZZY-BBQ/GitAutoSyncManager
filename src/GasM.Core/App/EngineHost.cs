@@ -1,5 +1,6 @@
 using GasM.Core.Data;
 using GasM.Core.Git;
+using GasM.Core.Localization;
 using GasM.Core.Models;
 
 namespace GasM.Core.App;
@@ -65,16 +66,16 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
     {
         EnsureNotStopped();
         if (string.IsNullOrWhiteSpace(repo.Path) || !Directory.Exists(repo.Path))
-            throw new ArgumentException("仓库路径不存在: " + repo.Path, nameof(repo));
+            throw new ArgumentException(L10n.F("Msg_Host_RepoPathNotExist", repo.Path), nameof(repo));
         if (!await new GitRepo(repo.Path).IsRepoAsync())
-            throw new ArgumentException("路径不是 git 仓库: " + repo.Path, nameof(repo));
+            throw new ArgumentException(L10n.F("Msg_Host_NotGitRepo", repo.Path), nameof(repo));
 
         RepoSession session;
         lock (_gate)
         {
             EnsureNotStopped();
             if (_db.Repos.GetByPath(repo.Path) != null)
-                throw new DuplicateRepoException("该路径已被管理: " + repo.Path);
+                throw new DuplicateRepoException(L10n.F("Msg_Host_DuplicatePath", repo.Path));
             repo.Id = _db.Repos.Add(repo);
             session = CreateSession(repo);
             _sessions[repo.Id] = session;
@@ -108,7 +109,7 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
         lock (_gate)
         {
             EnsureNotStopped();
-            repo = _db.Repos.Get(repoId) ?? throw new InvalidOperationException("仓库不存在: " + repoId);
+            repo = _db.Repos.Get(repoId) ?? throw new InvalidOperationException(L10n.F("Msg_Host_RepoNotFound", repoId));
             _sessions.TryGetValue(repoId, out existing);
         }
 
@@ -257,6 +258,6 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
 
     private void EnsureNotStopped()
     {
-        if (_stopped) throw new InvalidOperationException("EngineHost 已停止");
+        if (_stopped) throw new InvalidOperationException(L10n.T("Msg_Host_Stopped"));
     }
 }

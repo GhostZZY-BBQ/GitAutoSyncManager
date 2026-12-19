@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using GasM.Core.App;
 using GasM.Core.Git;
+using GasM.Core.Localization;
 using GasM.Core.Models;
 using GasM.Core.Security;
 using GasM.Core.Sync;
@@ -114,12 +115,12 @@ public sealed class UploadService : IDisposable
     public async Task<UploadSummary> UploadAllAsync(UploadTrigger trigger, CancellationToken ct = default)
     {
         if (_disposed)
-            return BusySummary(trigger, "服务已释放");
+            return BusySummary(trigger, L10n.T("Msg_Upload_ServiceDisposed"));
 
         if (!TryEnterGlobalGuard())
         {
             Log("WARN", "全局上传任务正在进行中，本次请求返回 Busy");
-            return BusySummary(trigger, "全局上传任务正在进行中，请稍后再试");
+            return BusySummary(trigger, L10n.T("Msg_Upload_GlobalBusy"));
         }
 
         var outcomes = new List<UploadRepoOutcome>();
@@ -132,7 +133,7 @@ public sealed class UploadService : IDisposable
             }
             catch (InvalidOperationException ex) // 引擎宿主已停止
             {
-                outcomes.Add(new UploadRepoOutcome(0, "(全局)", UploadRepoKind.Unknown, "引擎宿主已停止，无法上传", ex.Message));
+                outcomes.Add(new UploadRepoOutcome(0, L10n.T("Msg_Upload_GlobalRepo"), UploadRepoKind.Unknown, L10n.T("Msg_Upload_HostStopped"), ex.Message));
                 return BuildSummary(trigger, outcomes);
             }
 
@@ -141,7 +142,7 @@ public sealed class UploadService : IDisposable
             for (int i = 0; i < targets.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                ProgressChanged?.Invoke($"正在上传：{targets[i].Name}（{i + 1}/{targets.Count}）");
+                ProgressChanged?.Invoke(L10n.F("Msg_Upload_ProgressItem", targets[i].Name, i + 1, targets.Count));
                 // 单仓库失败不中断其他仓库：UploadRepoAsync 内部已捕获全部异常
                 outcomes.Add(await UploadRepoAsync(targets[i].Id, trigger, ct));
             }
@@ -157,7 +158,7 @@ public sealed class UploadService : IDisposable
 
         UploadSummary summary = BuildSummary(trigger, outcomes);
         WriteLastInfo(trigger, summary);
-        ProgressChanged?.Invoke($"上传完成：{summary.Success} 成功 / {summary.Skipped} 跳过 / {summary.Failed} 失败");
+        ProgressChanged?.Invoke(L10n.F("Msg_Upload_ProgressDone", summary.Success, summary.Skipped, summary.Failed));
         return summary;
     }
 
@@ -167,7 +168,7 @@ public sealed class UploadService : IDisposable
     public async Task<UploadRepoOutcome> UploadRepoAsync(long repoId, UploadTrigger trigger, CancellationToken ct = default)
     {
         if (_disposed)
-            return new UploadRepoOutcome(repoId, "", UploadRepoKind.Busy, "服务已释放，无法上传", null);
+            return new UploadRepoOutcome(repoId, "", UploadRepoKind.Busy, L10n.T("Msg_Upload_ServiceDisposedCannotUpload"), null);
 
         Models.RepoInfo? repo;
         try
@@ -176,18 +177,19 @@ public sealed class UploadService : IDisposable
         }
         catch (InvalidOperationException ex) // 引擎宿主已停止
         {
-            return new UploadRepoOutcome(repoId, "", UploadRepoKind.Unknown, "上传失败：引擎宿主已停止", ex.Message);
+            return new UploadRepoOutcome(repoId, "", UploadRepoKind.Unknown, L10n.T("Msg_Upload_HostStopped2"), ex.Message);
         }
 
         if (repo == null)
-            return new UploadRepoOutcome(repoId, "", UploadRepoKind.NotFound, "上传失败：仓库不存在", null);
+            return new UploadRepoOutcome(repoId, "", UploadRepoKind.NotFound, L10n.T("Msg_Upload_RepoNotFound"), null);
 
-        string triggerName = trigger == UploadTrigger.Manual ? "手动上传" : "定时上传";
+        string triggerName = trigger == UploadTrigger.Manual
+            ? L10n.T("Msg_Upload_TriggerManual") : L10n.T("Msg_Upload_TriggerScheduled");
 
         // 同仓库防并发：该仓库正在上传时立即返回 Busy（不排队等待）
         SemaphoreSlim gate = GetRepoLock(repoId);
         if (!gate.Wait(0))
-            return new UploadRepoOutcome(repoId, repo.Name, UploadRepoKind.Busy, "该仓库正在上传中，请稍后再试", null);
+            return new UploadRepoOutcome(repoId, repo.Name, UploadRepoKind.Busy, L10n.T("Msg_Upload_RepoBusy"), null);
 
         UploadRepoOutcome outcome;
         try
@@ -196,11 +198,11 @@ public sealed class UploadService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            outcome = Record(repo, trigger, UploadRepoKind.Unknown, "上传已取消", null, HistoryKind.PushFailed, throttle: true);
+            outcome = Record(repo, trigger, UploadRepoKind.Unknown, L10n.T("Msg_Upload_Canceled"), null, HistoryKind.PushFailed, throttle: true);
         }
         catch (Exception ex)
         {
-            outcome = Record(repo, trigger, UploadRepoKind.Unknown, $"{triggerName}失败：{ex.Message}", null, HistoryKind.PushFailed, throttle: true);
+            outcome = Record(repo, trigger, UploadRepoKind.Unknown, L10n.F("Msg_Upload_FailedWithError", triggerName, ex.Message), null, HistoryKind.PushFailed, throttle: true);
         }
         finally
         {
@@ -223,11 +225,11 @@ public sealed class UploadService : IDisposable
     {
         GitRepo git = new(repo.Path);
         if (!await git.IsRepoAsync(ct))
-            return Record(repo, trigger, UploadRepoKind.NotFound, $"{triggerName}失败：路径不存在或不是 git 仓库", null, HistoryKind.PushFailed, throttle: true);
+            return Record(repo, trigger, UploadRepoKind.NotFound, L10n.F("Msg_Upload_NotRepo", triggerName), null, HistoryKind.PushFailed, throttle: true);
 
         string? head = await git.HeadOidAsync(ct);
         if (head == null)
-            return Record(repo, trigger, UploadRepoKind.NoHead, $"{triggerName}跳过：仓库尚无提交", null, null);
+            return Record(repo, trigger, UploadRepoKind.NoHead, L10n.F("Msg_Upload_NoHead", triggerName), null, null);
 
         // ---------- 扫描阶段：工作区变化 → 候选 → 安全检查 → 自动提交 ----------
         GitStatus status = await git.StatusAsync(ct);
@@ -248,7 +250,7 @@ public sealed class UploadService : IDisposable
                 {
                     // fail-closed：扫描不可用或发现密钥 → 阻止提交与推送
                     return Record(repo, trigger, UploadRepoKind.SecretBlocked,
-                        $"{triggerName}被阻止：候选文件检测到疑似密钥，已停止提交与推送",
+                        L10n.F("Msg_Upload_SecretBlocked", triggerName),
                         FormatFindings(scan), HistoryKind.SecurityBlock, throttle: true);
                 }
 
@@ -270,16 +272,16 @@ public sealed class UploadService : IDisposable
 
                     case CommitOutcomeKind.CasConflict:
                         return Record(repo, trigger, UploadRepoKind.Unknown,
-                            $"{triggerName}跳过：分支被并发更新，本次不提交不推送，等待下次扫描重新评估",
+                            L10n.F("Msg_Upload_CasConflict", triggerName),
                             null, HistoryKind.PushFailed, throttle: true);
 
                     case CommitOutcomeKind.NoHead:
-                        return Record(repo, trigger, UploadRepoKind.NoHead, $"{triggerName}跳过：仓库无当前分支", null, null);
+                        return Record(repo, trigger, UploadRepoKind.NoHead, L10n.F("Msg_Upload_NoBranch", triggerName), null, null);
 
                     default: // Error
                         // 本地文件不变，不破坏任何内容；下次扫描/一键会重试
                         return Record(repo, trigger, UploadRepoKind.Unknown,
-                            $"{triggerName}失败：自动提交出错（{FirstLine(commit.Message)}），本地文件未受影响，下次扫描将重试",
+                            L10n.F("Msg_Upload_CommitError", triggerName, FirstLine(commit.Message)),
                             Truncate(commit.Message, OutputTruncate), HistoryKind.PushFailed, throttle: true);
                 }
             }
@@ -291,18 +293,18 @@ public sealed class UploadService : IDisposable
         if (remote == null)
         {
             if (!await git.RemoteExistsAsync("origin", ct))
-                return Record(repo, trigger, UploadRepoKind.SkippedNoRemote, $"{triggerName}跳过：无推送目标（未配置远程）", null, null);
+                return Record(repo, trigger, UploadRepoKind.SkippedNoRemote, L10n.F("Msg_Upload_NoRemote", triggerName), null, null);
             remote = "origin";
             branch = await git.CurrentBranchAsync(ct);
         }
         if (branch == null)
-            return Record(repo, trigger, UploadRepoKind.NoHead, $"{triggerName}跳过：无法确定当前分支", null, null);
+            return Record(repo, trigger, UploadRepoKind.NoHead, L10n.F("Msg_Upload_NoBranchDetermined", triggerName), null, null);
 
         // 先 fetch 确认远程状态（fetch 失败 = 网络问题，中止本次推送，不猜测；本地提交保留）
         GitResult fetch = await git.FetchAsync(remote, ct);
         if (!fetch.Success)
             return Record(repo, trigger, UploadRepoKind.Network,
-                $"{triggerName}失败：无法连接远程（{remote}），已中止本次推送" + (commitMade ? "；本地提交已保留" : ""),
+                L10n.F("Msg_Upload_FetchFailed", triggerName, remote) + (commitMade ? L10n.T("Msg_Upload_CommitKeptSuffix") : ""),
                 Truncate(fetch.Output, OutputTruncate), HistoryKind.PushFailed, throttle: true);
 
         AheadBehind ab = await git.AheadBehindAsync(remote, branch, ct);
@@ -310,12 +312,12 @@ public sealed class UploadService : IDisposable
         // 远程领先 → 阻止，不推送（本地提交保留）
         if (ab.IsValid && ab.Behind > 0)
             return Record(repo, trigger, UploadRepoKind.Conflict,
-                $"{triggerName}被阻止：远程有新提交（落后 {ab.Behind} 个），请先处理远程；本地提交已保留",
+                L10n.F("Msg_Upload_RemoteBehind", triggerName, ab.Behind),
                 null, HistoryKind.Conflict, throttle: true);
 
         // 无变化且无待推提交 → "无需上传"（不记日志不写历史，防定时刷屏）
         if (!commitMade && ab.IsValid && ab.Ahead == 0)
-            return Record(repo, trigger, UploadRepoKind.SkippedNoCommits, $"{triggerName}跳过：无需上传（无文件变化、无未推送提交）", null, null);
+            return Record(repo, trigger, UploadRepoKind.SkippedNoCommits, L10n.F("Msg_Upload_NothingToUpload", triggerName), null, null);
 
         // 有新提交、或有待推提交、或 ahead/behind 未知（如远程分支尚不存在）：交给 git 自身快进，绝不 force
         GitPushResult push = await git.PushAsync(remote, branch, ct: ct);
@@ -327,21 +329,21 @@ public sealed class UploadService : IDisposable
                 return await OnPushSuccessAsync(repo, git, trigger, triggerName, remote, branch, ab, pushOutput, ct);
             case PushResultKind.NonFastForward:
                 return Record(repo, trigger, UploadRepoKind.Conflict,
-                    $"{triggerName}被阻止：远程有新提交（非快进），请先处理远程；本地提交已保留",
+                    L10n.F("Msg_Upload_NonFastForward", triggerName),
                     pushOutput, HistoryKind.Conflict, throttle: true);
             case PushResultKind.AuthFailed:
                 return Record(repo, trigger, UploadRepoKind.AuthFailed,
-                    $"{triggerName}失败：认证失败，请检查凭据", pushOutput, HistoryKind.Error, throttle: true);
+                    L10n.F("Msg_Upload_AuthFailed", triggerName), pushOutput, HistoryKind.Error, throttle: true);
             case PushResultKind.Network:
             case PushResultKind.Timeout:
                 return Record(repo, trigger, UploadRepoKind.Network,
                     push.Kind == PushResultKind.Timeout
-                        ? $"{triggerName}失败：网络超时"
-                        : $"{triggerName}失败：网络不可达",
+                        ? L10n.F("Msg_Upload_NetworkTimeout", triggerName)
+                        : L10n.F("Msg_Upload_NetworkUnreachable", triggerName),
                     pushOutput, HistoryKind.PushFailed, throttle: true);
             default:
                 return Record(repo, trigger, UploadRepoKind.Unknown,
-                    $"{triggerName}失败：{FirstLine(push.Result.Output)}", pushOutput, HistoryKind.PushFailed, throttle: true);
+                    L10n.F("Msg_Upload_FailedWithError", triggerName, FirstLine(push.Result.Output)), pushOutput, HistoryKind.PushFailed, throttle: true);
         }
     }
 
@@ -360,14 +362,16 @@ public sealed class UploadService : IDisposable
             aheadAfter = after.IsValid ? (int?)after.Ahead : null,
             output = pushOutput,
         });
-        string aheadText = ab.IsValid && ab.Ahead > 0 ? $"（{ab.Ahead} 个提交）" : "";
+        string successMessage = ab.IsValid && ab.Ahead > 0
+            ? L10n.F("Msg_Upload_SuccessWithAhead", triggerName, remote, branch, ab.Ahead)
+            : L10n.F("Msg_Upload_Success", triggerName, remote, branch);
 
         // 刷新 last_sync_at（不改状态、不清错误）
         try { _host.Repos.TouchLastSync(repo.Id); }
         catch (Exception ex) { Log("ERROR", "更新 last_sync_at 失败", ex.Message); }
 
         return Record(repo, trigger, UploadRepoKind.Success,
-            $"{triggerName}成功：已推送本地提交到 {remote}/{branch}{aheadText}",
+            successMessage,
             detailJson,
             trigger == UploadTrigger.Manual ? HistoryKind.ManualUpload : HistoryKind.ScheduledUpload);
     }
@@ -453,12 +457,12 @@ public sealed class UploadService : IDisposable
 
     private static string FormatFindings(SecretScanResult? scan)
     {
-        if (scan == null || scan.Findings.Count == 0) return "（扫描结果不可用）";
+        if (scan == null || scan.Findings.Count == 0) return L10n.T("Msg_ScanUnavailable");
         var parts = scan.Findings
             .Take(5)
-            .Select(f => $"{f.Kind}: {f.MaskedValue} (第 {f.LineNumber} 行)");
-        string text = string.Join("；", parts);
-        if (scan.Findings.Count > 5) text += $" 等共 {scan.Findings.Count} 处";
+            .Select(f => L10n.F("Msg_SecretFindingLine", f.Kind, f.MaskedValue, f.LineNumber));
+        string text = string.Join(L10n.T("Msg_ListSeparator"), parts);
+        if (scan.Findings.Count > 5) text += L10n.F("Msg_SecretFindingsMore", scan.Findings.Count);
         return text;
     }
 
@@ -582,7 +586,7 @@ public sealed class UploadService : IDisposable
     }
 
     private static UploadSummary BusySummary(UploadTrigger trigger, string message) =>
-        new(trigger, 0, 0, 0, 0, new[] { new UploadRepoOutcome(0, "(全局)", UploadRepoKind.Busy, message, null) });
+        new(trigger, 0, 0, 0, 0, new[] { new UploadRepoOutcome(0, L10n.T("Msg_Upload_GlobalRepo"), UploadRepoKind.Busy, message, null) });
 
     // ---------- upload.last.* 持久化 ----------
 
@@ -592,7 +596,7 @@ public sealed class UploadService : IDisposable
         string result = summary.Total > 0 && summary.Success == summary.Total ? "成功"
             : summary.Success == 0 ? (summary.Skipped == summary.Total ? "跳过" : "失败")
             : "部分成功";
-        WriteSettings(trigger, result, $"{summary.Success} 成功 / {summary.Skipped} 跳过 / {summary.Failed} 失败");
+        WriteSettings(trigger, result, L10n.F("Msg_Upload_SummaryCounts", summary.Success, summary.Skipped, summary.Failed));
     }
 
     /// <summary>单仓库上传完成后写 upload.last.*（设置页"上次上传"行）。</summary>
@@ -634,13 +638,13 @@ public sealed class UploadService : IDisposable
 
     private static string FirstLine(string? s)
     {
-        if (string.IsNullOrWhiteSpace(s)) return "未知错误";
+        if (string.IsNullOrWhiteSpace(s)) return L10n.T("Msg_Upload_UnknownError");
         foreach (var line in s.Split('\n'))
         {
             string t = line.Trim();
             if (t.Length > 0) return Truncate(t, 160);
         }
-        return "未知错误";
+        return L10n.T("Msg_Upload_UnknownError");
     }
 
     private static string ToFullPath(Models.RepoInfo repo, string relativePath) =>

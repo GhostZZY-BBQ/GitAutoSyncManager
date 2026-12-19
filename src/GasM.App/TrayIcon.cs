@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Windows.Threading;
 using GasM.Core.App;
+using GasM.Core.Localization;
 
 namespace GasM.App;
 
@@ -39,13 +40,14 @@ public sealed class TrayIcon : IDisposable
     private const int WM_CONTEXTMENU = 0x007B;
 
     private const uint TrayId = 0x47415301; // "GAS" + 1
-    private const string TipText = "Git Auto Sync Manager";
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(15);
 
     private readonly Action _onShowWindow;
     private readonly Action _onExit;
     private readonly JsonLineLogger? _logger;
     private readonly ContextMenuStrip _menu;
+    private readonly ToolStripMenuItem _showItem;
+    private readonly ToolStripMenuItem _exitItem;
     private readonly Icon _appIcon;
     private readonly bool _ownsAppIcon;
     private readonly uint _trayCallbackMsg;
@@ -66,13 +68,13 @@ public sealed class TrayIcon : IDisposable
         _logger = logger;
 
         _menu = new ContextMenuStrip();
-        var showItem = new ToolStripMenuItem("显示主窗口");
-        showItem.Click += (_, _) => _onShowWindow();
-        var exitItem = new ToolStripMenuItem("退出");
-        exitItem.Click += (_, _) => _onExit();
-        _menu.Items.Add(showItem);
+        _showItem = new ToolStripMenuItem(L10n.T("Tray_Show"));
+        _showItem.Click += (_, _) => _onShowWindow();
+        _exitItem = new ToolStripMenuItem(L10n.T("Tray_Exit"));
+        _exitItem.Click += (_, _) => _onExit();
+        _menu.Items.Add(_showItem);
         _menu.Items.Add(new ToolStripSeparator());
-        _menu.Items.Add(exitItem);
+        _menu.Items.Add(_exitItem);
 
         _appIcon = LoadAppIcon(out _ownsAppIcon);
 
@@ -85,6 +87,8 @@ public sealed class TrayIcon : IDisposable
         IntPtr hwnd = _form.Handle; // 强制创建句柄；窗口保持隐藏（从不 Show）
         if (hwnd == IntPtr.Zero)
             throw new ExternalException("托盘消息窗口句柄创建失败");
+        // 语言切换即时刷新托盘菜单与悬停提示（必须在 UI 线程触发；语言切换来自设置页 UI 线程）
+        L10n.LanguageChanged += OnLanguageChanged;
 
         RegisterTrayIcon("初始注册", verbose: true);
         if (!_registered)
@@ -127,7 +131,7 @@ public sealed class TrayIcon : IDisposable
                 uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
                 uCallbackMessage = _trayCallbackMsg,
                 hIcon = _appIcon.Handle,
-                szTip = TipText,
+                szTip = L10n.T("Tray_Tip"),
             };
             bool ok = Shell_NotifyIcon(NIM_ADD, ref nid);
             _registered = ok;
@@ -193,6 +197,31 @@ public sealed class TrayIcon : IDisposable
             iconHandle = $"0x{_appIcon.Handle.ToInt64():X}",
             attribution,
         });
+    }
+
+    /// <summary>语言切换：即时更新托盘右键菜单与悬停提示（不重建托盘图标、不改变注册状态）。</summary>
+    private void OnLanguageChanged()
+    {
+        if (_disposed) return;
+        try
+        {
+            _showItem.Text = L10n.T("Tray_Show");
+            _exitItem.Text = L10n.T("Tray_Exit");
+            if (!_registered || _form.IsDisposed) return;
+            var nid = new NOTIFYICONDATA
+            {
+                cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
+                hWnd = _form.Handle,
+                uID = TrayId,
+                uFlags = NIF_TIP,
+                szTip = L10n.T("Tray_Tip"),
+            };
+            Shell_NotifyIcon(NIM_MODIFY, ref nid);
+        }
+        catch (Exception ex)
+        {
+            _logger?.Log("WARN", "托盘菜单语言刷新失败", new { error = ex.Message });
+        }
     }
 
     // ---------- 注册失败后的周期重试 ----------
@@ -310,6 +339,7 @@ public sealed class TrayIcon : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        L10n.LanguageChanged -= OnLanguageChanged;
         StopRetryTimer();
 
         try
