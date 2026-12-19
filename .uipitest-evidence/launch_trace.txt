@@ -1,3 +1,0 @@
-=== TRACE START ===
-[18:16:09.717] log before=218
-[18:16:09.722] calling Start-Process...

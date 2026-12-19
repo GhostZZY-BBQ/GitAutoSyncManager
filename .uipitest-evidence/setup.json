@@ -1,7 +1,0 @@
-{
-  "runB": "<USERPROFILE>\\GasM_UIPI_RunB",
-  "appSrc": "<WORKSPACE>\\src\\GasM.App\\bin\\Release\\net10.0-windows",
-  "log": "<USERPROFILE>\\AppData\\Local\\GasM\\logs\\gasM-20261219.log",
-  "evidence": "<WORKSPACE>\\.uipitest-evidence",
-  "baseLines": 218
-}

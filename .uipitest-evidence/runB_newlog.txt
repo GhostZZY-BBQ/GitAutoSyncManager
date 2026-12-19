@@ -1,4 +1,0 @@
-{"ts":"2026-12-19T18:24:05.2328331\u002B08:00","level":"INFO","msg":"\u5E94\u7528\u542F\u52A8","data":{"version":"1.0.0","pid":"<pid>","baseDir":"<USERPROFILE>\\AppData\\Local\\GasM"}}
-{"ts":"2026-12-19T18:24:05.4131388\u002B08:00","level":"INFO","msg":"\u81EA\u52A8\u626B\u63CF\u4E0A\u4F20\u8C03\u5EA6\u5668\u5DF2\u542F\u52A8","data":{"enabled":false,"intervalMinutes":2,"nextRun":null}}
-{"ts":"2026-12-19T18:24:05.5316295\u002B08:00","level":"INFO","msg":"\u6258\u76D8\u56FE\u6807\u6CE8\u518C\u6210\u529F","data":{"reason":"\u521D\u59CB\u6CE8\u518C","hwnd":"0x1D08CA","uId":1195463425,"iconSize":"48x48"}}
-{"ts":"2026-12-19T18:24:05.9399854\u002B08:00","level":"INFO","msg":"\u5E94\u7528\u5C31\u7EEA","data":{"repos":1}}
