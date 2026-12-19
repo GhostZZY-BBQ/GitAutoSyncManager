@@ -373,6 +373,42 @@ public sealed class GitignoreRealGitTests : IDisposable
             "嵌套目录被锚定否定规则重新包含，*.js 构成新增影响，应报告");
     }
 
+    [Test]
+    public async Task TrackedImpact_ParentDirRuleAttribution_MatchedRuleIsParentDirRule()
+    {
+        // 用户场景：无原 .gitignore，新增规则 cache（无尾斜杠）；已跟踪文件 cache/keep.tmp。
+        // 真实 Git 语义：无尾斜杠规则同样匹配目录本身，且 Git 不进入被排除目录
+        // → cache/keep.tmp 被忽略。归因若用 IsExcluded（仅匹配文件路径本身）
+        // 无法命中父目录规则，MatchedRule 会退化为"(组合规则)"；必须用 IsIgnoredLikeGit 的父目录剪枝。
+        string repo = await InitRepoWithCommit("impact-parentdir-attribution", ("cache/keep.tmp", "k\n"));
+
+        var plan = new GitignoreOptimizationPlan
+        {
+            RepoPath = repo,
+            HadOriginal = false,
+            OriginalContent = string.Empty,
+            OptimizedContent = "# T\ncache\n",
+            SelectedTemplates = Array.Empty<GitignoreTemplate>(),
+            RejectedDangerousRules = Array.Empty<string>(),
+            Additions = new[] { new GitignoreRuleChange("T", "cache") },
+            AlreadyPresentCount = 0,
+        };
+
+        // Ground truth：真实 git check-ignore --no-index 确认规则 cache 忽略 cache/keep.tmp。
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), plan.OptimizedContent);
+        var check = await new GitRepo(repo).CheckIgnoreAsync(new[] { "cache/keep.tmp" }, noIndex: true);
+        Assert.True(check.Ok, "check-ignore 应正常返回: " + check.Error);
+        Assert.True(check.Ignored.Contains("cache/keep.tmp"),
+            "真实 Git 基准：规则 cache 应忽略 cache/keep.tmp");
+
+        var impacts = await GitignoreOptimizer.AnalyzeTrackedAsync(repo, plan);
+        Assert.True(impacts.Any(i => i.Path == "cache/keep.tmp"),
+            "新增父目录规则 cache 应报告已跟踪文件 cache/keep.tmp");
+        var impact = impacts.Single(i => i.Path == "cache/keep.tmp");
+        Assert.Equal("cache", impact.MatchedRule,
+            "MatchedRule 必须归因到父目录规则 cache，而不是退化为组合规则");
+    }
+
     // ==================== 问题2：应用前防覆盖外部修改 ====================
 
     [Test]

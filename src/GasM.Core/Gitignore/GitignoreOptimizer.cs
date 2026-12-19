@@ -143,7 +143,9 @@ public static class GitignoreOptimizer
         foreach (var a in plan.Additions)
             combined.AddPattern(a.Rule);
 
-        // 单规则匹配器（定位"命中了哪条新规则"）：仅正向规则
+        // 单规则匹配器（定位"命中了哪条新规则"）：仅正向规则。
+        // 用 IsIgnoredLikeGit 判定：父目录规则（如 cache）也能归因到其导致被忽略的子文件，
+        // 与上方 ignoredBefore/ignoredAfter 的判定语义保持一致。
         var singleMatchers = plan.Additions
             .Where(a => !a.Rule.StartsWith('!'))
             .Select(a =>
@@ -168,7 +170,7 @@ public static class GitignoreOptimizer
             string matched = "(组合规则)";
             foreach (var (rule, er) in singleMatchers)
             {
-                if (er.IsExcluded(file)) { matched = rule; break; }
+                if (er.IsIgnoredLikeGit(file)) { matched = rule; break; }
             }
             impacts.Add(new GitignoreTrackedImpact(file, matched));
         }
