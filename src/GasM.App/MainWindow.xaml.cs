@@ -431,6 +431,18 @@ public partial class MainWindow : Window
         catch (Exception ex) { LogWarn("打开目录失败", ex); }
     }
 
+    private void OnGitignoreOptimizeClick(object sender, RoutedEventArgs e)
+    {
+        RepoRow? row = RowOf(sender);
+        if (row == null) return;
+        try
+        {
+            var dlg = new GitignoreOptimizeDialog(row.PathText) { Owner = this };
+            dlg.ShowDialog();
+        }
+        catch (Exception ex) { LogWarn("Gitignore 优化失败", ex); }
+    }
+
     private async void OnCheckboxClick(object sender, RoutedEventArgs e)
     {
         // v3：每仓库只剩「启用」开关（自动提交/自动推送已并入统一上传流程，由全局自动扫描或一键上传触发）

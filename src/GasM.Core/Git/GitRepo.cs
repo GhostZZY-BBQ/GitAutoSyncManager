@@ -180,6 +180,70 @@ public sealed class GitRepo
         return new AheadBehind((int)behind, (int)ahead);
     }
 
+    // ---------- .gitignore 支持（只读 / 安全） ----------
+
+    /// <summary>
+    /// 枚举索引中全部已跟踪文件（git ls-files -z）。只读，不修改索引与工作区。
+    /// 仓库尚无提交时返回空列表。
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ListTrackedFilesAsync(CancellationToken ct = default)
+    {
+        var r = await Git(new[] { "ls-files", "-z" }, ct: ct);
+        if (!r.Success) return Array.Empty<string>();
+        return ParseZList(r.StdOut);
+    }
+
+    /// <summary>
+    /// 用 git check-ignore 判定给定仓库相对路径中哪些命中忽略规则。
+    /// 路径经命令行参数传入（本方法仅用于少量验证样本路径，无需 stdin）；
+    /// 注意：check-ignore 的 -z 仅在配合 --stdin 时可用，参数模式下 git 以换行符
+    /// 分隔回显命中的路径，故此处按行解析。
+    /// 退出码 0=至少一个命中、1=无命中（均属正常）；其余退出码视为失败。
+    /// noIndex=true 时忽略索引状态、纯按规则判定（用于已跟踪文件影响分析）。
+    /// </summary>
+    public async Task<GitCheckIgnoreResult> CheckIgnoreAsync(
+        IReadOnlyList<string> paths, bool noIndex = false, CancellationToken ct = default)
+    {
+        if (paths == null || paths.Count == 0)
+            return new GitCheckIgnoreResult(true, Array.Empty<string>(), string.Empty);
+
+        var args = new List<string> { "check-ignore" };
+        if (noIndex) args.Add("--no-index");
+        args.AddRange(paths);
+        var r = await Git(args, ct: ct);
+
+        if (r.TimedOut)
+            return new GitCheckIgnoreResult(false, Array.Empty<string>(), r.StdErr);
+        if (r.ExitCode != 0 && r.ExitCode != 1)
+            return new GitCheckIgnoreResult(false, Array.Empty<string>(), r.StdErr);
+
+        return new GitCheckIgnoreResult(true, ParseNewlineList(r.StdOut), string.Empty);
+    }
+
+    private static IReadOnlyList<string> ParseZList(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return Array.Empty<string>();
+        var list = new List<string>();
+        foreach (var tok in raw.Split('\0'))
+        {
+            if (tok.Length > 0) list.Add(tok);
+        }
+        return list;
+    }
+
+    /// <summary>按换行符切分（git check-ignore 参数模式的回显为每行一个路径）。</summary>
+    private static IReadOnlyList<string> ParseNewlineList(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return Array.Empty<string>();
+        var list = new List<string>();
+        foreach (var line in raw.Split('\n'))
+        {
+            string t = line.TrimEnd('\r');
+            if (t.Length > 0) list.Add(t);
+        }
+        return list;
+    }
+
     // ---------- 推送 ----------
 
     public async Task<GitPushResult> PushAsync(

@@ -58,3 +58,7 @@ public enum CommitOutcomeKind
 
 /// <summary>隔离提交结果。</summary>
 public sealed record GitCommitOutcome(CommitOutcomeKind Kind, string? CommitOid, string Message);
+
+/// <summary>git check-ignore 的结果。Ok 表示命令正常执行（退出码 0=有命中 / 1=无命中均属正常）；
+/// Ignored 为命中忽略规则的路径集合；Error 为命令失败时的 stderr。</summary>
+public sealed record GitCheckIgnoreResult(bool Ok, IReadOnlyList<string> Ignored, string Error);

@@ -404,6 +404,9 @@
                                                             Click="OnRemoveClick"/>
                                                     <Button Content="打开目录" Padding="10,0" Margin="6,0,0,0"
                                                             Click="OnOpenFolderClick"/>
+                                                    <Button Content="Gitignore 优化" Padding="10,0" Margin="6,0,0,0"
+                                                            Click="OnGitignoreOptimizeClick"
+                                                            ToolTip="扫描项目类型，合并缺失的安全 .gitignore 规则（保留原规则与注释、去重、应用前备份、git check-ignore 验证；不自动取消跟踪/删除/提交/推送）"/>
                                                 </StackPanel>
                                             </Grid>
                                         </Border>
