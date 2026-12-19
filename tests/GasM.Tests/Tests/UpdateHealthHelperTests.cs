@@ -132,6 +132,80 @@ public sealed class UpdateHealthHelperTests
     }
 
     [Test]
+    public void ReadyMarker_WithWrongPid_IsIgnored_ThenTimeoutRollsBack()
+    {
+        using Fixture f = new();
+        f.Prepare("wrong-pid-ready");
+
+        (int exitCode, string output) = f.RunHelperAndWait(timeoutSeconds: 12, healthTimeoutSeconds: 1);
+
+        Assert.Equal(1, exitCode, "PID 不匹配的 ready 标记绝不能确认更新成功；" + output);
+        AssertOldVersionRestoredAndStarted(f);
+        string log = File.ReadAllText(f.LogFile);
+        Assert.Contains("marker process identity mismatch", log);
+        Assert.Contains("health timeout", log);
+        Assert.False(log.Contains("health confirmed", StringComparison.Ordinal),
+            "身份不匹配的 ready 标记不得触发成功结论");
+    }
+
+    [Test]
+    public void ReadyMarker_WithWrongStartTime_IsIgnored_ThenTimeoutRollsBack()
+    {
+        using Fixture f = new();
+        f.Prepare("wrong-start-ready");
+
+        (int exitCode, string output) = f.RunHelperAndWait(timeoutSeconds: 12, healthTimeoutSeconds: 1);
+
+        Assert.Equal(1, exitCode, "启动时间不匹配的 ready 标记绝不能确认更新成功；" + output);
+        AssertOldVersionRestoredAndStarted(f);
+        string log = File.ReadAllText(f.LogFile);
+        Assert.Contains("marker process identity mismatch", log);
+        Assert.Contains("health timeout", log);
+        Assert.False(log.Contains("health confirmed", StringComparison.Ordinal),
+            "身份不匹配的 ready 标记不得触发成功结论");
+    }
+
+    [Test]
+    public void FailedMarker_WithWrongPid_IsIgnored_ThenValidReadyConfirms()
+    {
+        using Fixture f = new();
+        f.Prepare("wrong-pid-failed-then-ready");
+
+        (int exitCode, string output) = f.RunHelperAndWait(timeoutSeconds: 10, healthTimeoutSeconds: 4);
+
+        Assert.Equal(0, exitCode, "PID 不匹配的 failed 标记应被忽略，随后正确身份的 ready 应确认成功；" + output);
+        Assert.False(File.Exists(f.OldStartedFile), "身份不匹配的 failed 标记不得触发回滚");
+        Assert.False(File.Exists(f.MarkerPath));
+        Assert.False(File.Exists(f.PendingPath));
+        Assert.Equal("NEW-CORE", File.ReadAllText(Path.Combine(f.AppDir, "GasM.Core.dll")));
+        string log = File.ReadAllText(f.LogFile);
+        Assert.Contains("marker process identity mismatch", log);
+        Assert.Contains("health confirmed", log);
+        Assert.False(log.Contains("reported initialization failure", StringComparison.Ordinal),
+            "身份不匹配的 failed 标记不得触发失败结论");
+    }
+
+    [Test]
+    public void FailedMarker_WithWrongStartTime_IsIgnored_ThenValidReadyConfirms()
+    {
+        using Fixture f = new();
+        f.Prepare("wrong-start-failed-then-ready");
+
+        (int exitCode, string output) = f.RunHelperAndWait(timeoutSeconds: 10, healthTimeoutSeconds: 4);
+
+        Assert.Equal(0, exitCode, "启动时间不匹配的 failed 标记应被忽略，随后正确身份的 ready 应确认成功；" + output);
+        Assert.False(File.Exists(f.OldStartedFile), "身份不匹配的 failed 标记不得触发回滚");
+        Assert.False(File.Exists(f.MarkerPath));
+        Assert.False(File.Exists(f.PendingPath));
+        Assert.Equal("NEW-CORE", File.ReadAllText(Path.Combine(f.AppDir, "GasM.Core.dll")));
+        string log = File.ReadAllText(f.LogFile);
+        Assert.Contains("marker process identity mismatch", log);
+        Assert.Contains("health confirmed", log);
+        Assert.False(log.Contains("reported initialization failure", StringComparison.Ordinal),
+            "身份不匹配的 failed 标记不得触发失败结论");
+    }
+
+    [Test]
     public void DuplicateHelperForSameUpdate_IsRejected_WithoutInterferingWithOwner()
     {
         using Fixture f = new();
@@ -251,6 +325,58 @@ public sealed class UpdateHealthHelperTests
         Assert.False(File.Exists(f.PendingPath));
         Assert.False(File.Exists(f.OldStartedFile), "健康确认成功不应回滚/启动旧版本");
         Assert.True(Directory.Exists(f.BackupDir), "看护确认成功后仍保留旧版本备份");
+    }
+
+    [Test]
+    public void WatchOnly_WrongPidReadyMarker_IsIgnored_ThenTimeoutRollsBack()
+    {
+        using Fixture f = new();
+        f.Prepare("wrong-pid-ready", phase: "launching", helperPid: int.MaxValue - 1);
+        f.ReplaceAppWithNewPayload();
+        Process newProc = f.StartFakeNewProcess();
+        long startTicks;
+        using (Process p = Process.GetProcessById(newProc.Id))
+            startTicks = p.StartTime.ToUniversalTime().Ticks;
+        Assert.True(f.WaitUntil(() => File.Exists(f.MarkerPath), 5000), "伪新进程应已写出错误身份标记");
+
+        Process watcher = f.StartHelper(healthTimeoutSeconds: 1, appPid: newProc.Id,
+            appStartTimeUtcTicks: startTicks, watchOnly: true);
+        int exit = f.Finish(watcher, 15000);
+
+        Assert.Equal(1, exit, "WatchOnly 也不得接受 PID 不匹配的 ready 标记");
+        Assert.False(IsProcessRunning(newProc.Id), "看护超时未确认必须终止异常新进程");
+        AssertOldVersionRestoredAndStarted(f);
+        string log = File.ReadAllText(f.LogFile);
+        Assert.Contains("watch-only started", log);
+        Assert.Contains("marker process identity mismatch", log);
+        Assert.Contains("health timeout", log);
+        Assert.False(log.Contains("health confirmed", StringComparison.Ordinal));
+    }
+
+    [Test]
+    public void WatchOnly_WrongStartTimeReadyMarker_IsIgnored_ThenTimeoutRollsBack()
+    {
+        using Fixture f = new();
+        f.Prepare("wrong-start-ready", phase: "launching", helperPid: int.MaxValue - 1);
+        f.ReplaceAppWithNewPayload();
+        Process newProc = f.StartFakeNewProcess();
+        long startTicks;
+        using (Process p = Process.GetProcessById(newProc.Id))
+            startTicks = p.StartTime.ToUniversalTime().Ticks;
+        Assert.True(f.WaitUntil(() => File.Exists(f.MarkerPath), 5000), "伪新进程应已写出错误身份标记");
+
+        Process watcher = f.StartHelper(healthTimeoutSeconds: 1, appPid: newProc.Id,
+            appStartTimeUtcTicks: startTicks, watchOnly: true);
+        int exit = f.Finish(watcher, 15000);
+
+        Assert.Equal(1, exit, "WatchOnly 也不得接受启动时间不匹配的 ready 标记");
+        Assert.False(IsProcessRunning(newProc.Id), "看护超时未确认必须终止异常新进程");
+        AssertOldVersionRestoredAndStarted(f);
+        string log = File.ReadAllText(f.LogFile);
+        Assert.Contains("watch-only started", log);
+        Assert.Contains("marker process identity mismatch", log);
+        Assert.Contains("health timeout", log);
+        Assert.False(log.Contains("health confirmed", StringComparison.Ordinal));
     }
 
     [Test]
@@ -437,7 +563,25 @@ public sealed class UpdateHealthHelperTests
                 if (-not $ready -or -not $token) { exit 91 }
                 $dir = Split-Path -Parent $ready
                 if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-                $marker = [ordered]@{ status = 'ready'; token = $token; pid = $PID; processStartTimeUtcTicks = $startTicks; confirmedAtUtc = (Get-Date).ToUniversalTime().ToString('o') }
+                $markerPid = $PID
+                $markerStartTicks = $startTicks
+                if ($behavior -eq 'wrong-pid-ready' -or $behavior -eq 'wrong-pid-failed-then-ready') { $markerPid = $PID + 1 }
+                if ($behavior -eq 'wrong-start-ready' -or $behavior -eq 'wrong-start-failed-then-ready') { $markerStartTicks = $startTicks + 1 }
+                $marker = [ordered]@{ status = 'ready'; token = $token; pid = $markerPid; processStartTimeUtcTicks = $markerStartTicks; confirmedAtUtc = (Get-Date).ToUniversalTime().ToString('o') }
+                if ($behavior -eq 'wrong-pid-ready' -or $behavior -eq 'wrong-start-ready') {
+                    [IO.File]::WriteAllText($ready, ($marker | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+                    Start-Sleep -Seconds 120
+                    exit 0
+                }
+                if ($behavior -eq 'wrong-pid-failed-then-ready' -or $behavior -eq 'wrong-start-failed-then-ready') {
+                    $forged = [ordered]@{ status = 'failed'; token = $token; pid = $markerPid; processStartTimeUtcTicks = $markerStartTicks; error = 'forged initialization failure' }
+                    [IO.File]::WriteAllText($ready, ($forged | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+                    Start-Sleep -Milliseconds 700
+                    $marker.pid = $PID
+                    $marker.processStartTimeUtcTicks = $startTicks
+                    [IO.File]::WriteAllText($ready, ($marker | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+                    exit 0
+                }
                 if ($behavior -eq 'fail') {
                     $marker.status = 'failed'
                     $marker.error = 'simulated initialization failure'

@@ -325,7 +325,7 @@ public sealed class UpdateInstaller
     /// 生成 PowerShell 辅助脚本（UTF-8 BOM）。默认（Apply）流程：
     /// 命名互斥量拒绝同一令牌的重复辅助进程 → 按 PID+启动时间等待旧进程退出（最长 120 秒）→
     /// 从 staging 部署新版本并清理旧遗留文件（updates 工作目录除外）→ 启动带一次性令牌的新版本 →
-    /// 轮询绑定令牌的 ready/failed 健康标记（默认 30 秒；-- 标记来自旧版本/错误令牌/损坏均忽略）。
+    /// 轮询绑定令牌、新版本 PID 与启动时间的 ready/failed 健康标记（默认 30 秒；-- 标记来自旧版本/错误令牌/PID/启动时间/损坏均忽略）。
     /// ready → 仅清理本次标记与待确认状态，保留备份；failed/进程提前退出/超时 → 安全终止异常新进程 →
     /// 从备份恢复完整旧版本并清除新文件 → 重新启动旧版本并保留备份。回滚失败时保留备份、待确认状态、
     /// 失败标记与明确日志，绝不声称恢复成功。WatchOnly 供应用接续已异常退出的辅助进程；RecoverOnly 供应用
@@ -544,6 +544,18 @@ public sealed class UpdateInstaller
             }
             if (-not [string]::Equals([string]$m.token, $UpdateToken, [StringComparison]::OrdinalIgnoreCase)) {
                 return @{ kind = 'invalid'; detail = 'marker token mismatch' }
+            }
+            $markerPid = 0
+            $markerStartTicks = 0
+            try {
+                $markerPid = [int]$m.pid
+                $markerStartTicks = [long]$m.processStartTimeUtcTicks
+            } catch {
+                return @{ kind = 'invalid'; detail = 'marker process identity invalid' }
+            }
+            if ($script:newProcId -le 0 -or $script:newProcStartTicks -le 0 -or
+                $markerPid -ne $script:newProcId -or $markerStartTicks -ne $script:newProcStartTicks) {
+                return @{ kind = 'invalid'; detail = ('marker process identity mismatch: expected pid=' + $script:newProcId + ' startTicks=' + $script:newProcStartTicks + ', got pid=' + $markerPid + ' startTicks=' + $markerStartTicks) }
             }
             $status = ([string]$m.status).ToLowerInvariant()
             if ($status -eq 'ready') {
