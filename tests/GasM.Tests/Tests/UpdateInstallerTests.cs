@@ -367,6 +367,35 @@ public sealed class UpdateInstallerTests
     }
 
     [Test]
+    public void ApplyScript_RealFS_EmptyUpdatesDirectorySurvivesCleanup()
+    {
+        using Sandbox box = new();
+        string appDir = box.AppDir;
+        // 清空 updates 工作目录（沙盒默认含 marker.txt）：即使 updates 为空，也绝不可被 Remove-EmptyDirs 删除
+        File.Delete(Path.Combine(appDir, "updates", "marker.txt"));
+        string updates = Path.Combine(appDir, "updates");
+
+        // 新版本载荷
+        string staging = Path.Combine(box.Root, "staging-payload");
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(staging, "GasM.App.exe"), "NEW-APP");
+        File.WriteAllText(Path.Combine(staging, "GasM.Core.dll"), "NEW-CORE");
+
+        // 备份 = 旧版本快照（跳过 updates）
+        string backup = Path.Combine(box.Root, "backup");
+        UpdateInstaller.CopyDirectoryTree(appDir, backup, skipDirectoryNames: new[] { "updates" });
+
+        string scriptPath = WriteApplyScript(box);
+        // relaunch 用预扫描的 System32 原件（hostname.exe），避免用户目录 exe 副本的杀软扫描延迟（详见 SwapSuccess 测试）；确保交换+重启成功（exit 0）
+        string trustedExe = Path.Combine(Environment.SystemDirectory, "hostname.exe");
+        int exitCode = RunApplyScript(scriptPath, appDir, staging, backup,
+            GetDeadPid(), trustedExe, Path.Combine(box.Root, "install.log"));
+
+        Assert.Equal(0, exitCode, "交换+重启成功应返回 0");
+        Assert.True(Directory.Exists(updates), "空 updates 工作目录绝不可被清理删除（Remove-EmptyDirs 必须跳过 updates 目录本身）");
+    }
+
+    [Test]
     public void LocatePayloadRoot_SupportsRootAndSingleSubdir()
     {
         using Sandbox box = new();

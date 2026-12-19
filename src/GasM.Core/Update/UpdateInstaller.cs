@@ -320,7 +320,8 @@ public sealed class UpdateInstaller
                 Sort-Object { $_.FullName.Length } -Descending |
                 ForEach-Object {
                     $rel = $_.FullName.Substring($dir.Length).TrimStart('\')
-                    if ($rel.StartsWith($SkipDirName + '\')) { return }
+                    # 必须同时跳过 updates 目录本身（rel 等于 SkipDirName）与其子目录（rel 以 SkipDirName\ 开头），否则空 updates 会被误删
+                    if ($rel -eq $SkipDirName -or $rel.StartsWith($SkipDirName + '\')) { return }
                     if (-not (Get-ChildItem -LiteralPath $_.FullName -Force)) {
                         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
                     }
