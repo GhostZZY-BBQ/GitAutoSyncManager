@@ -118,7 +118,8 @@ public static class GitignoreOptimizer
 
     /// <summary>
     /// 列出"已被 git 跟踪、且因本次新增规则而从'不忽略'变为'忽略'"的文件（仅提示）。
-    /// 用应用内 <see cref="ExclusionRules"/>（与 git 末条命中生效语义一致，正确处理原有规则与 ! 否定）
+    /// 用应用内 <see cref="ExclusionRules.IsIgnoredLikeGit"/>（与 git 完整语义一致：末条命中生效、! 否定、
+    /// 父目录剪枝——被排除的父目录不会被进入，其否定规则无法重新包含内部子文件）
     /// + git ls-files 计算，不写盘、不取消跟踪。
     /// 关键：只报告"本次新增规则导致新被忽略"的文件——原有规则下本就已被忽略的文件不会被误报。
     /// </summary>
@@ -130,7 +131,7 @@ public static class GitignoreOptimizer
         if (tracked.Count == 0)
             return Array.Empty<GitignoreTrackedImpact>();
 
-        // 原有规则集：判定"本次优化之前是否已被忽略"（含原有规则与 ! 否定，末条命中生效）
+        // 原有规则集：判定"本次优化之前是否已被忽略"（含原有规则与 ! 否定、末条命中生效、父目录剪枝）
         var oldRules = new ExclusionRules();
         foreach (var line in SplitLines(plan.OriginalContent))
             oldRules.AddPattern(line);
@@ -156,10 +157,11 @@ public static class GitignoreOptimizer
         var impacts = new List<GitignoreTrackedImpact>();
         foreach (var file in tracked)
         {
-            bool ignoredBefore = oldRules.IsExcluded(file);
-            bool ignoredAfter = combined.IsExcluded(file);
+            bool ignoredBefore = oldRules.IsIgnoredLikeGit(file);
+            bool ignoredAfter = combined.IsIgnoredLikeGit(file);
             // 只报告"从'不忽略'变为'忽略'"的文件：
-            //  - 原本就已被忽略（ignoredBefore=true，含 ! 否定使其重新包含后又被忽略等情形）→ 不误报；
+            //  - 原本就已被忽略（ignoredBefore=true，含 ! 否定使其重新包含后又被忽略、
+            //    以及父目录已被排除导致否定规则无法重新包含等情形）→ 不误报；
             //  - 应用后仍不被忽略（ignoredAfter=false）→ 无影响。
             if (!ignoredAfter || ignoredBefore)
                 continue;
@@ -263,31 +265,27 @@ public static class GitignoreOptimizer
 
         // 4) 任一规则验证失败：不得报告成功。尽可能回滚——
         //    有原文件则从备份恢复；原文件不存在则清理本次新建的文件；备份始终保留。
+        //    RolledBack 如实反映结果：仅当恢复/清理实际成功才为 true；失败时摘要如实说明并提示手动处理。
         if (verification.Any(v => v.Status == GitignoreRuleVerificationStatus.Failed))
         {
-            bool restored = false;
-            try
-            {
-                if (backupPath != null)
-                    File.Copy(backupPath, gitignorePath, overwrite: true); // 恢复原文件
-                else
-                    File.Delete(gitignorePath);                            // 原文件不存在 → 清理本次新建
-                restored = true;
-            }
-            catch { /* 尽力而为；失败时由摘要提示用户手动处理 */ }
+            var (rolledBack, rollbackError) = RollbackWrittenGitignore(gitignorePath, backupPath);
 
             string failedRules = string.Join("、",
                 verification.Where(v => v.Status == GitignoreRuleVerificationStatus.Failed).Select(v => v.Rule));
-            string rollbackDesc = !restored
-                ? "但回滚失败，请手动处理"
-                : backupPath != null ? "，已恢复原 .gitignore" : "，已清理本次新建的 .gitignore";
-            string summary = $"验证失败（{failedRules}），为避免写入错误规则已回滚{rollbackDesc}" +
-                             (backupPath != null ? $"；备份保留在 {backupPath}" : string.Empty) +
-                             "。请检查规则后重试。";
+            string summary = rolledBack
+                ? $"验证失败（{failedRules}），为避免写入错误规则已回滚" +
+                  (backupPath != null
+                      ? $"，已恢复原 .gitignore；备份保留在 {backupPath}"
+                      : "，已清理本次新建的 .gitignore") +
+                  "。请检查规则后重试。"
+                : $"验证失败（{failedRules}），为避免写入错误规则尝试回滚，但回滚失败（{rollbackError}）：" +
+                  $".gitignore 当前为写入后的状态（新规则未通过验证）" +
+                  (backupPath != null ? $"；备份保留在 {backupPath}" : string.Empty) +
+                  "。请手动检查处理 .gitignore。";
             return new GitignoreApplyResult
             {
                 Written = false,
-                RolledBack = true,
+                RolledBack = rolledBack,   // 仅当恢复/清理实际成功才为 true
                 BackupPath = backupPath,
                 Verification = verification,
                 TrackedImpacts = Array.Empty<GitignoreTrackedImpact>(),
@@ -313,6 +311,27 @@ public static class GitignoreOptimizer
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(local, "GasM", "gitignore-backups");
+    }
+
+    /// <summary>
+    /// 回滚一次已落盘的写入：有备份则从备份恢复原文件；无备份（原文件本来不存在）则清理本次新建的文件。
+    /// internal 仅为可测试性。返回恢复/清理是否实际成功与失败原因——
+    /// 调用方只有在成功时才可报告 RolledBack=true，失败必须如实反映。
+    /// </summary>
+    internal static (bool Ok, string? Error) RollbackWrittenGitignore(string gitignorePath, string? backupPath)
+    {
+        try
+        {
+            if (backupPath != null)
+                File.Copy(backupPath, gitignorePath, overwrite: true); // 恢复原文件
+            else
+                File.Delete(gitignorePath);                            // 原文件不存在 → 清理本次新建
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
     }
 
     private static string UniqueBackupPath(string dir, string repoPath)

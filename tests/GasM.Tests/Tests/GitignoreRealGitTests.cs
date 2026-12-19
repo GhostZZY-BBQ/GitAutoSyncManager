@@ -75,7 +75,11 @@ public sealed class GitignoreRealGitTests : IDisposable
         Directory.CreateDirectory(repo);
         Assert.True((await Git(repo, null, "init", "-q", "-b", "main")).Success, "git init 失败");
         foreach (var (n, c) in files)
-            await File.WriteAllTextAsync(Path.Combine(repo, n), c);
+        {
+            string path = Path.Combine(repo, n);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);   // 支持 cache/keep.tmp 等嵌套路径
+            await File.WriteAllTextAsync(path, c);
+        }
         Assert.True((await Git(repo, IdentityEnv, "add", "-A")).Success, "git add 失败");
         Assert.True((await Git(repo, IdentityEnv, "commit", "-q", "-m", "init")).Success, "git commit 失败");
         return repo;
@@ -253,6 +257,122 @@ public sealed class GitignoreRealGitTests : IDisposable
         Assert.False(paths.Contains("important.log"), "important.log 被否定规则重新包含（未被忽略），不应被报告");
     }
 
+    [Test]
+    public async Task TrackedImpact_ParentDirExcluded_NegationCannotReInclude_NotReported()
+    {
+        // 用户场景：原有规则 cache/ + !cache/keep.tmp；已跟踪文件 cache/keep.tmp；新增规则 *.tmp。
+        // 真实 Git 语义：父目录 cache 已被排除，否定规则无法重新包含被排除目录内的子文件
+        // → 该文件从一开始就被忽略，新增 *.tmp 后生效规则仍是 cache/ → 不构成新增影响，不得报告。
+        string repo = await InitRepoWithCommit("impact-dirprune", ("cache/keep.tmp", "k\n"));
+        string original = "cache/\n!cache/keep.tmp\n";
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), original);
+
+        var git = new GitRepo(repo);
+
+        // Ground truth 1：已跟踪文件须用 --no-index（纯按规则判定），确认原规则下文件已被忽略。
+        var before = await git.CheckIgnoreAsync(new[] { "cache/keep.tmp" }, noIndex: true);
+        Assert.True(before.Ok, "check-ignore 应正常返回: " + before.Error);
+        Assert.True(before.Ignored.Contains("cache/keep.tmp"),
+            "真实 Git 基准：父目录被排除时子文件必然被忽略（否定规则无法重新包含）");
+
+        var plan = new GitignoreOptimizationPlan
+        {
+            RepoPath = repo,
+            HadOriginal = true,
+            OriginalContent = original,
+            OptimizedContent = original + "*.tmp\n",
+            SelectedTemplates = Array.Empty<GitignoreTemplate>(),
+            RejectedDangerousRules = Array.Empty<string>(),
+            Additions = new[] { new GitignoreRuleChange("T", "*.tmp") },
+            AlreadyPresentCount = 0,
+        };
+
+        // Ground truth 2：加入 *.tmp 后真实 git 仍忽略该文件（生效规则仍是 cache/ 而非 *.tmp）。
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), plan.OptimizedContent);
+        var after = await git.CheckIgnoreAsync(new[] { "cache/keep.tmp" }, noIndex: true);
+        Assert.True(after.Ok && after.Ignored.Contains("cache/keep.tmp"),
+            "真实 Git 基准：加入 *.tmp 后文件仍应被忽略");
+
+        var impacts = await GitignoreOptimizer.AnalyzeTrackedAsync(repo, plan);
+        Assert.False(impacts.Any(i => i.Path == "cache/keep.tmp"),
+            "父目录已被排除且否定规则无法重新包含，*.tmp 不构成新增影响，不得报告");
+    }
+
+    [Test]
+    public async Task TrackedImpact_NegatedDir_ReIncluded_NewRuleImpact_Reported()
+    {
+        // 对照组：cache/ 随后被 !cache/ 重新包含 → 父目录未被排除，git 正常进入目录；
+        // cache/keep.tmp 前后均不被忽略，新增规则 *.tmp 使其新被忽略 → 应报告为新增影响。
+        string repo = await InitRepoWithCommit("impact-negdir", ("cache/keep.tmp", "k\n"));
+        string original = "cache/\n!cache/\n";
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), original);
+
+        var git = new GitRepo(repo);
+        var before = await git.CheckIgnoreAsync(new[] { "cache/keep.tmp" }, noIndex: true);
+        Assert.True(before.Ok, "check-ignore 应正常返回: " + before.Error);
+        Assert.False(before.Ignored.Contains("cache/keep.tmp"),
+            "真实 Git 基准：!cache/ 重新包含目录，文件未被忽略");
+
+        var plan = new GitignoreOptimizationPlan
+        {
+            RepoPath = repo,
+            HadOriginal = true,
+            OriginalContent = original,
+            OptimizedContent = original + "*.tmp\n",
+            SelectedTemplates = Array.Empty<GitignoreTemplate>(),
+            RejectedDangerousRules = Array.Empty<string>(),
+            Additions = new[] { new GitignoreRuleChange("T", "*.tmp") },
+            AlreadyPresentCount = 0,
+        };
+
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), plan.OptimizedContent);
+        var after = await git.CheckIgnoreAsync(new[] { "cache/keep.tmp" }, noIndex: true);
+        Assert.True(after.Ok && after.Ignored.Contains("cache/keep.tmp"),
+            "真实 Git 基准：加入 *.tmp 后文件被忽略");
+
+        var impacts = await GitignoreOptimizer.AnalyzeTrackedAsync(repo, plan);
+        Assert.True(impacts.Any(i => i.Path == "cache/keep.tmp"),
+            "父目录被重新包含，*.tmp 构成新增影响，应报告");
+    }
+
+    [Test]
+    public async Task TrackedImpact_NestedDirReincludedByRootedNegation_NewRuleImpact_Reported()
+    {
+        // 对照组：node_modules/（非锚定）排除 src/node_modules，但锚定否定规则 !src/node_modules/
+        // 直接重新包含该目录本身 → git 正常进入；文件新增规则 *.js 前不被忽略、之后被忽略 → 应报告。
+        string repo = await InitRepoWithCommit("impact-nested-neg",
+            ("src/node_modules/x/y.js", "y\n"));
+        string original = "node_modules/\n!src/node_modules/\n";
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), original);
+
+        var git = new GitRepo(repo);
+        var before = await git.CheckIgnoreAsync(new[] { "src/node_modules/x/y.js" }, noIndex: true);
+        Assert.True(before.Ok, "check-ignore 应正常返回: " + before.Error);
+        Assert.False(before.Ignored.Contains("src/node_modules/x/y.js"),
+            "真实 Git 基准：锚定否定规则重新包含嵌套目录本身，文件未被忽略");
+
+        var plan = new GitignoreOptimizationPlan
+        {
+            RepoPath = repo,
+            HadOriginal = true,
+            OriginalContent = original,
+            OptimizedContent = original + "*.js\n",
+            SelectedTemplates = Array.Empty<GitignoreTemplate>(),
+            RejectedDangerousRules = Array.Empty<string>(),
+            Additions = new[] { new GitignoreRuleChange("T", "*.js") },
+            AlreadyPresentCount = 0,
+        };
+
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), plan.OptimizedContent);
+        var after = await git.CheckIgnoreAsync(new[] { "src/node_modules/x/y.js" }, noIndex: true);
+        Assert.True(after.Ok && after.Ignored.Contains("src/node_modules/x/y.js"),
+            "真实 Git 基准：加入 *.js 后文件被忽略");
+
+        var impacts = await GitignoreOptimizer.AnalyzeTrackedAsync(repo, plan);
+        Assert.True(impacts.Any(i => i.Path == "src/node_modules/x/y.js"),
+            "嵌套目录被锚定否定规则重新包含，*.js 构成新增影响，应报告");
+    }
+
     // ==================== 问题2：应用前防覆盖外部修改 ====================
 
     [Test]
@@ -375,6 +495,38 @@ public sealed class GitignoreRealGitTests : IDisposable
         Assert.True(result.RolledBack);
         Assert.Null(result.BackupPath);
         Assert.False(File.Exists(Path.Combine(repo, ".gitignore")));
+    }
+
+    [Test]
+    public async Task RollbackWrittenGitignore_RestoreFailure_ReportsFalseWithReason()
+    {
+        // 回滚辅助方法必须如实报告结果：只有实际恢复/清理成功才返回成功，失败必须携带原因。
+        string dir = Path.Combine(_instanceRoot, "rollback-fail");
+        Directory.CreateDirectory(dir);
+        string gitignore = Path.Combine(dir, ".gitignore");
+        await File.WriteAllTextAsync(gitignore, "written\n");
+
+        // 失败 1：备份文件缺失 → 恢复必然失败，且目标文件不得被改动。
+        var (ok1, err1) = GitignoreOptimizer.RollbackWrittenGitignore(gitignore, Path.Combine(dir, "missing.bak"));
+        Assert.False(ok1, "备份缺失 → 回滚应报告失败");
+        Assert.NotNull(err1);
+        Assert.Equal("written\n", await File.ReadAllTextAsync(gitignore));
+
+        // 失败 2：目标文件只读 → 覆盖恢复必然失败（UnauthorizedAccessException），目标文件不得被改动。
+        string backup = Path.Combine(dir, "orig.bak");
+        await File.WriteAllTextAsync(backup, "orig\n");
+        File.SetAttributes(gitignore, FileAttributes.ReadOnly);
+        try
+        {
+            var (ok2, err2) = GitignoreOptimizer.RollbackWrittenGitignore(gitignore, backup);
+            Assert.False(ok2, "目标文件只读 → 回滚应报告失败");
+            Assert.NotNull(err2);
+            Assert.Equal("written\n", await File.ReadAllTextAsync(gitignore));
+        }
+        finally
+        {
+            File.SetAttributes(gitignore, FileAttributes.Normal);
+        }
     }
 
     [Test]

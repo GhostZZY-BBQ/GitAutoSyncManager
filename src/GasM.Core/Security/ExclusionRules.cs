@@ -62,11 +62,14 @@ public sealed class ExclusionRules
 
         string body = Translate(line);
         string prefix = rooted ? "" : "(?:[^/]*/)*";
-        string fullRegex = dirOnly
-            ? "^" + prefix + body + "/"
-            : "^" + prefix + body + "$";
+        // DirRegex 匹配目录本身（供 IsIgnoredLikeGit 的父目录剪枝使用）；
+        // FileRegex 保持 IsExcluded 的历史行为：dirOnly 规则匹配"该目录下的路径"，非 dirOnly 规则匹配路径本身。
+        Regex dirRegex = new Regex("^" + prefix + body + "$", RegexOptions.Compiled);
+        Regex fileRegex = dirOnly
+            ? new Regex("^" + prefix + body + "/", RegexOptions.Compiled)
+            : dirRegex;
 
-        _patterns.Add(new CompiledPattern(line, negate, new Regex(fullRegex, RegexOptions.Compiled)));
+        _patterns.Add(new CompiledPattern(line, negate, dirOnly, fileRegex, dirRegex));
     }
 
     /// <summary>判定相对路径（'/' 分隔）是否被排除。最后命中的规则生效。</summary>
@@ -79,7 +82,47 @@ public sealed class ExclusionRules
         bool excluded = false;
         foreach (var p in _patterns)
         {
-            if (p.Regex.IsMatch(path))
+            if (p.FileRegex.IsMatch(path))
+                excluded = !p.Negate;
+        }
+        return excluded;
+    }
+
+    /// <summary>
+    /// 按 Git 完整语义判定相对路径（'/' 分隔）是否被忽略（含父目录剪枝）。
+    /// 与 <see cref="IsExcluded"/> 的区别：Git 不会进入已被排除的父目录，且否定规则无法
+    /// 重新包含被排除目录内的子文件（如 cache/ + !cache/keep.tmp 时 keep.tmp 实际被忽略）。
+    /// 判定步骤：
+    /// 1) 逐级检查路径的祖先目录（不含文件自身），最后命中生效，否定规则可重新包含目录本身
+    ///    （如 cache/ + !cache/ 重新包含 cache 目录）；任一祖先目录被排除 → Git 不进入 → 必被忽略；
+    /// 2) 文件级仅由非目录专用（无尾斜杠）规则参与判定（最后命中生效），
+    ///    因为目录专用规则只匹配目录、不直接作用于文件。
+    /// </summary>
+    public bool IsIgnoredLikeGit(string relativePath)
+    {
+        if (string.IsNullOrEmpty(relativePath))
+            return false;
+
+        string path = relativePath.Replace('\\', '/');
+
+        // 1) 父目录剪枝：自浅至深检查祖先目录，任一被排除 → Git 不进入该目录 → 必被忽略。
+        string[] parts = path.Split('/');
+        for (int i = 1; i < parts.Length; i++)
+        {
+            string dir = string.Join('/', parts, 0, i);
+            bool dirExcluded = false;
+            foreach (var p in _patterns)
+                if (p.DirRegex.IsMatch(dir))
+                    dirExcluded = !p.Negate;
+            if (dirExcluded)
+                return true;
+        }
+
+        // 2) 文件级判定：目录专用（尾斜杠）规则只匹配目录，不参与；最后命中生效。
+        bool excluded = false;
+        foreach (var p in _patterns)
+        {
+            if (!p.DirOnly && p.FileRegex.IsMatch(path))
                 excluded = !p.Negate;
         }
         return excluded;
@@ -157,5 +200,5 @@ public sealed class ExclusionRules
         return sb.ToString();
     }
 
-    private sealed record CompiledPattern(string Raw, bool Negate, Regex Regex);
+    private sealed record CompiledPattern(string Raw, bool Negate, bool DirOnly, Regex FileRegex, Regex DirRegex);
 }
