@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <!-- 系统托盘使用 WinForms NotifyIcon（框架自带，零 NuGet 依赖） -->
+    <!-- 系统托盘使用 WinForms ContextMenuStrip/系统图标兜底（框架自带，零 NuGet 依赖） -->
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyTitle>Git Auto Sync Manager</AssemblyTitle>
     <Product>Git Auto Sync Manager</Product>
@@ -18,6 +18,11 @@
     <None Include="..\..\third_party\sqlite3.dll" Link="sqlite3.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 托盘应用图标（多尺寸 ICO，嵌入程序集，TrayIcon 经 pack URI 加载） -->
+    <Resource Include="Assets\app.ico" />
   </ItemGroup>
 
   <ItemGroup>

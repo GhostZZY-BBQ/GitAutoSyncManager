@@ -54,8 +54,16 @@ public partial class App : System.Windows.Application
             // 3) 引擎宿主：加载数据库，启动所有 Enabled 仓库的引擎（重启恢复）
             _host = await EngineHost.OpenAsync(AppPaths.GetDatabasePath(baseDir));
 
-            // 4) 托盘
-            _tray = new TrayIcon(ShowMainWindow, ExitApplication);
+            // 4) 托盘：失败不阻塞启动（记录具体错误）；托盘不可用时关窗即退出，避免产生不可见进程
+            try
+            {
+                _tray = new TrayIcon(ShowMainWindow, ExitApplication, _logger);
+            }
+            catch (Exception ex)
+            {
+                _tray = null;
+                _logger?.Log("ERROR", "托盘初始化失败", new { error = ex.Message, detail = ex.ToString() });
+            }
 
             // 5) 主窗口
             _mainWindow = new MainWindow(_host, _logger);
@@ -89,13 +97,19 @@ public partial class App : System.Windows.Application
         _mainWindow.Activate();
     }
 
-    /// <summary>关窗默认藏入托盘；仅当托盘"退出"或任务栏右键关闭时真正退出。</summary>
+    /// <summary>关窗默认藏入托盘；托盘不可用（未创建或 shell 拒绝注册）时关窗即退出，避免进程"隐形"存活。</summary>
     private void OnMainWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!_allowClose)
+        if (_allowClose) return;
+        if (_tray?.IsRegistered == true)
         {
             e.Cancel = true;
             _mainWindow?.Hide();
+        }
+        else
+        {
+            _allowClose = true;
+            Shutdown();
         }
     }
 
