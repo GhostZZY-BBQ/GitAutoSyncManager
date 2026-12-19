@@ -33,6 +33,7 @@ public sealed class RepoRow : INotifyPropertyChanged
 
     public string StateText => UiStateText(State);
     public System.Windows.Media.Brush StateBrush => UiStateBrush(State);
+    public System.Windows.Media.Brush StateTagBackground => UiStateTagBackground(State);
     public string LastSyncText => _repo.LastSyncAt is { } t ? t.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
     public bool AutoCommit => _repo.AutoCommit;
     public bool AutoPush => _repo.AutoPush;
@@ -68,17 +69,37 @@ public sealed class RepoRow : INotifyPropertyChanged
         _ => s.ToString(),
     };
 
+    /// <summary>状态文字/圆点颜色（浅色主题，仅用于表达状态）：
+    /// 正常绿、进行中蓝、已暂停橙黄、冲突/错误红、其余中性灰。</summary>
     internal static System.Windows.Media.Brush UiStateBrush(RepoState s)
     {
         string hex = s switch
         {
-            RepoState.Watching => "#4EC9B0",
-            RepoState.Paused => "#DCDCAA",
-            RepoState.Conflict => "#C586C0",
-            RepoState.Error => "#F44747",
-            RepoState.Debouncing or RepoState.Checking or RepoState.Committing or RepoState.Pushing => "#569CD6",
-            _ => "#9D9D9D",
+            RepoState.Watching => "#15803D",
+            RepoState.Paused => "#B45309",
+            RepoState.Conflict or RepoState.Error => "#DC2626",
+            RepoState.Debouncing or RepoState.Checking or RepoState.Committing or RepoState.Pushing => "#2563EB",
+            _ => "#6B7280",
         };
+        return Freeze(hex);
+    }
+
+    /// <summary>状态标签底色（与 UiStateBrush 同语义的浅色底）。</summary>
+    internal static System.Windows.Media.Brush UiStateTagBackground(RepoState s)
+    {
+        string hex = s switch
+        {
+            RepoState.Watching => "#E8F5EC",
+            RepoState.Paused => "#FCF3E0",
+            RepoState.Conflict or RepoState.Error => "#FCEAEA",
+            RepoState.Debouncing or RepoState.Checking or RepoState.Committing or RepoState.Pushing => "#EAF1FE",
+            _ => "#F1F2F4",
+        };
+        return Freeze(hex);
+    }
+
+    private static System.Windows.Media.Brush Freeze(string hex)
+    {
         var brush = new System.Windows.Media.SolidColorBrush(
             (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex));
         brush.Freeze();

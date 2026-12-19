@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.IO;
+using System.Collections.ObjectModel;
 using System.Windows;
+using System.Windows.Threading;
+using System.Text;
 using GasM.Core.App;
 using GasM.Core.Models;
 
@@ -21,6 +24,16 @@ public partial class MainWindow : Window
     private readonly JsonLineLogger _logger;
     private readonly Dictionary<long, RepoRow> _rowsById = new();
     private readonly List<Bridge> _bridges = new();
+
+    // ---------- 历史与日志（真实数据：数据库历史 + JSONL 运行日志文件） ----------
+    private const int HistoryPageSize = 200;
+    private const int LogTailBytes = 128 * 1024;
+    private const int LogTailLines = 120;
+    private readonly ObservableCollection<HistoryRow> _historyRows = new();
+    private long _historyBeforeId;
+    private bool _historyHasMore;
+    private volatile bool _historyRefreshScheduled;
+    private bool _isReady;
 
     /// <summary>托盘"退出"时置 true，关窗才真正退出（默认关窗藏入托盘）。</summary>
     public bool AllowClose { get; set; }
@@ -46,6 +59,15 @@ public partial class MainWindow : Window
         }
 
         RebuildList();
+
+        HistoryList.ItemsSource = _historyRows;
+        try
+        {
+            var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            if (v != null) VersionText.Text = $"v{v.Major}.{v.Minor}.{v.Build}";
+        }
+        catch { }
+        _isReady = true;
     }
 
     // ---------- 列表构建与事件桥接 ----------
@@ -72,7 +94,7 @@ public partial class MainWindow : Window
             if (_host.Get(repo.Id) is { } session)
             {
                 Action<RepoState> onState = _ => ScheduleRowRefresh(repo.Id);
-                Action<HistoryEvent> onHistory = e => LogHistoryEvent(repo.Name, e);
+                Action<HistoryEvent> onHistory = e => { LogHistoryEvent(repo.Name, e); ScheduleHistoryRefresh(); };
                 session.StateChanged += onState;
                 session.HistoryLogged += onHistory;
                 _bridges.Add(new Bridge(session, onState, onHistory));
@@ -80,7 +102,9 @@ public partial class MainWindow : Window
         }
 
         RepoList.ItemsSource = _rowsById.Values.ToList();
+        EmptyReposText.Visibility = repos.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatusBar();
+        ScheduleHistoryRefresh();
     }
 
     private void DetachBridges()
@@ -235,6 +259,138 @@ public partial class MainWindow : Window
             MessageBox.Show(this, "更新设置失败: " + ex.Message, "Git Auto Sync Manager",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    // ---------- 历史与日志页 ----------
+
+    private void OnNavReposChecked(object sender, RoutedEventArgs e)
+    {
+        if (!_isReady) return;
+        ReposView.Visibility = Visibility.Visible;
+        HistoryView.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnNavHistoryChecked(object sender, RoutedEventArgs e)
+    {
+        if (!_isReady) return;
+        ReposView.Visibility = Visibility.Collapsed;
+        HistoryView.Visibility = Visibility.Visible;
+        RefreshHistory();
+        RefreshLogTail();
+    }
+
+    private void OnHistoryRefreshClick(object sender, RoutedEventArgs e)
+    {
+        RefreshHistory();
+        RefreshLogTail();
+    }
+
+    private void OnLoadMoreClick(object sender, RoutedEventArgs e)
+    {
+        try { LoadHistoryPage(); }
+        catch (Exception ex) { LogWarn("加载同步历史失败", ex); }
+    }
+
+    /// <summary>历史事件新增时合并调度刷新（仅在历史页可见时刷新，避免后台页面抖动）。</summary>
+    private void ScheduleHistoryRefresh()
+    {
+        if (_historyRefreshScheduled) return;
+        _historyRefreshScheduled = true;
+        try
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                _historyRefreshScheduled = false;
+                if (HistoryView.Visibility != Visibility.Visible) return;
+                try { RefreshHistory(); RefreshLogTail(); }
+                catch { /* 应用正在退出 */ }
+            }, DispatcherPriority.Background);
+        }
+        catch { _historyRefreshScheduled = false; }
+    }
+
+    private void RefreshHistory()
+    {
+        _historyRows.Clear();
+        _historyBeforeId = 0;
+        try { LoadHistoryPage(); }
+        catch (Exception ex) { LogWarn("加载同步历史失败", ex); }
+        EmptyHistoryText.Visibility = _historyRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>加载下一页历史（beforeId 分页，沿用 HistoryRepository.Query 真实查询）。</summary>
+    private void LoadHistoryPage()
+    {
+        IReadOnlyList<HistoryEvent> events = _host.GetHistory(null, HistoryPageSize,
+            _historyBeforeId == 0 ? null : _historyBeforeId);
+        Dictionary<long, string> names = RepoNameMap();
+        foreach (HistoryEvent ev in events) _historyRows.Add(ToRow(ev, names));
+        _historyHasMore = events.Count >= HistoryPageSize;
+        if (_historyRows.Count > 0) _historyBeforeId = _historyRows[_historyRows.Count - 1].Id;
+        LoadMorePanel.Visibility = _historyHasMore ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private Dictionary<long, string> RepoNameMap()
+    {
+        var map = new Dictionary<long, string>();
+        try
+        {
+            foreach (RepoInfo repo in _host.GetRepos()) map[repo.Id] = repo.Name;
+        }
+        catch { /* 宿主停止后不再映射仓库名 */ }
+        return map;
+    }
+
+    private static HistoryRow ToRow(HistoryEvent e, IReadOnlyDictionary<long, string> names)
+    {
+        (System.Windows.Media.Brush text, System.Windows.Media.Brush bg) = HistoryRow.KindColors(e.Kind);
+        return new HistoryRow
+        {
+            Id = e.Id,
+            TimeText = e.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss"),
+            RepoName = e.RepoId is long rid && names.TryGetValue(rid, out string? n) ? n : "—",
+            KindText = HistoryRow.KindLabel(e.Kind),
+            Message = e.Message,
+            Detail = e.Detail,
+            KindBrush = text,
+            KindBackground = bg,
+        };
+    }
+
+    private void RefreshLogTail()
+    {
+        try
+        {
+            string path = _logger.CurrentFilePath;
+            LogFilePathText.Text = path;
+            LogBox.Text = File.Exists(path) ? ReadTail(path, LogTailBytes, LogTailLines) : "（日志文件尚未生成）";
+            LogBox.ScrollToEnd();
+        }
+        catch (Exception ex) { LogWarn("读取运行日志失败", ex); }
+    }
+
+    /// <summary>读取日志文件尾部（最多 maxBytes 字节、maxLines 行；共享读，不干扰写入方）。</summary>
+    private static string ReadTail(string path, int maxBytes, int maxLines)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        long start = Math.Max(0, fs.Length - maxBytes);
+        fs.Seek(start, SeekOrigin.Begin);
+        using var reader = new StreamReader(fs, new UTF8Encoding(false));
+        string content = reader.ReadToEnd();
+        if (start > 0)
+        {
+            int nl = content.IndexOf('\n');
+            if (nl >= 0) content = content[(nl + 1)..]; // 丢弃可能被截断的首行
+        }
+        List<string> lines = [];
+        foreach (string raw in content.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r');
+            if (line.Length > 0) lines.Add(line);
+        }
+        if (lines.Count > maxLines) lines = lines[^maxLines..];
+        return string.Join(Environment.NewLine, lines);
     }
 
     // ---------- 日志 ----------

@@ -178,6 +178,13 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
         return _db.Repos.GetAll();
     }
 
+    /// <summary>读取同步历史（UI 历史页展示用，最新在前；支持 beforeId 分页；停止后抛 InvalidOperationException）。</summary>
+    public IReadOnlyList<HistoryEvent> GetHistory(long? repoId = null, int limit = 200, long? beforeId = null)
+    {
+        EnsureNotStopped();
+        return _db.History.Query(repoId, null, limit, beforeId);
+    }
+
     /// <summary>停止主机：所有引擎 Stop+Dispose → 数据库关闭。幂等；之后所有操作抛 InvalidOperationException。</summary>
     public void Stop()
     {

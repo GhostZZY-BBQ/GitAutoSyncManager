@@ -6,85 +6,305 @@
         xmlns:local="clr-namespace:GasM.App"
         mc:Ignorable="d"
         Title="Git Auto Sync Manager"
-        Width="980" Height="580" MinWidth="820" MinHeight="420"
+        Width="1180" Height="680" MinWidth="1020" MinHeight="540"
         WindowStartupLocation="CenterScreen"
-        Background="#FF1E1E1E">
-    <DockPanel>
-        <!-- 顶部工具栏 -->
-        <Border DockPanel.Dock="Top" Background="#FF2D2D30" Padding="10,8">
-            <StackPanel Orientation="Horizontal">
-                <Button x:Name="AddRepoButton" Content="添加仓库" Padding="14,4" Click="OnAddRepoClick"/>
-                <CheckBox x:Name="AutostartCheck" Content="开机启动" Margin="18,0,0,0"
-                          VerticalAlignment="Center" Foreground="#FFE0E0E0" Click="OnAutostartClick"/>
-                <TextBlock x:Name="HeaderHint" Margin="22,0,0,0" VerticalAlignment="Center"
-                           Foreground="#FF9D9D9D" FontSize="12"
-                           Text="文件变化后自动提交并推送；关窗藏入托盘，同步在后台继续"/>
-            </StackPanel>
+        Background="{StaticResource PageBackgroundBrush}"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        TextOptions.TextFormattingMode="Display"
+        UseLayoutRounding="True">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="208"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- ==================== 左侧深色垂直导航栏 ==================== -->
+        <Border Grid.Column="0" Background="{StaticResource SidebarBrush}">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Margin="20,24,16,20"
+                           Text="Git Auto Sync Manager"
+                           Foreground="{StaticResource SidebarBrandBrush}"
+                           FontSize="15" FontWeight="SemiBold"
+                           TextWrapping="Wrap" LineHeight="22"/>
+                <TextBlock DockPanel.Dock="Bottom" x:Name="VersionText" Margin="20,0,16,16"
+                           Foreground="{StaticResource SidebarMutedBrush}" FontSize="11"
+                           Text="v1.0.0"/>
+                <StackPanel Margin="0,6,0,0">
+                    <RadioButton x:Name="NavRepos" Style="{StaticResource NavItemStyle}"
+                                 GroupName="MainNav" Content="仓库"
+                                 IsChecked="True" Checked="OnNavReposChecked"/>
+                    <RadioButton x:Name="NavHistory" Style="{StaticResource NavItemStyle}"
+                                 GroupName="MainNav" Content="历史与日志"
+                                 Checked="OnNavHistoryChecked"/>
+                </StackPanel>
+            </DockPanel>
         </Border>
 
-        <!-- 底部状态栏 -->
-        <Border DockPanel.Dock="Bottom" Background="#FF2D2D30" Padding="10,5">
-            <TextBlock x:Name="StatusBarText" Foreground="#FFC0C0C0" FontSize="12"/>
-        </Border>
+        <!-- ==================== 右侧内容区 ==================== -->
+        <DockPanel Grid.Column="1">
 
-        <!-- 仓库列表 -->
-        <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#FF1E1E1E">
-            <ItemsControl x:Name="RepoList" Margin="8,4">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Border BorderBrush="#FF3F3F46" BorderThickness="0,0,0,1" Padding="2,10">
+            <!-- 底部状态栏（真实状态：仓库统计 + 当前日志文件） -->
+            <Border DockPanel.Dock="Bottom" Background="{StaticResource StatusBarBrush}"
+                    BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0"
+                    Padding="24,7">
+                <TextBlock x:Name="StatusBarText" Foreground="{StaticResource TextSecondaryBrush}"
+                           FontSize="12"/>
+            </Border>
+
+            <!-- ========== 页面：仓库（沿用原有 工具栏 + 列表 + 状态栏 结构） ========== -->
+            <DockPanel x:Name="ReposView" Margin="24,20,24,14">
+
+                <!-- 页头：标题 + 原有工具栏（开机启动 / 添加仓库） -->
+                <Grid DockPanel.Dock="Top">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                        <TextBlock Text="仓库" Style="{StaticResource PageTitleTextStyle}"/>
+                        <TextBlock Text="文件变化后自动提交并推送；关窗藏入托盘，同步在后台继续"
+                                   Margin="0,6,0,0" FontSize="12"
+                                   Foreground="{StaticResource TextSecondaryBrush}"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <CheckBox x:Name="AutostartCheck" Content="开机启动"
+                                  Margin="0,0,18,0" VerticalAlignment="Center"
+                                  Click="OnAutostartClick"/>
+                        <Button Content="添加仓库" Style="{StaticResource PrimaryButton}"
+                                Click="OnAddRepoClick"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 仓库列表：白色内容区 -->
+                <Border Margin="0,16,0,0" Background="{StaticResource SurfaceBrush}"
+                        CornerRadius="8" BorderBrush="{StaticResource CardBorderBrush}"
+                        BorderThickness="1" SnapsToDevicePixels="True">
+                    <Grid>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="RepoList" Margin="0,2">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border BorderBrush="{StaticResource RowSeparatorBrush}"
+                                                BorderThickness="0,0,0,1" Padding="16,12">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="84"/>
+                                                    <ColumnDefinition Width="100"/>
+                                                    <ColumnDefinition Width="80"/>
+                                                    <ColumnDefinition Width="80"/>
+                                                    <ColumnDefinition Width="56"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <!-- 名称与路径 -->
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center"
+                                                            Margin="0,0,10,0">
+                                                    <TextBlock Text="{Binding Name}"
+                                                               FontSize="14" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding PathText}"
+                                                               FontSize="11" Margin="0,3,0,0"
+                                                               Foreground="{StaticResource TextTertiaryBrush}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+
+                                                <!-- 状态标签（真实引擎状态；颜色仅表达状态） -->
+                                                <Border Grid.Column="1" HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        Background="{Binding StateTagBackground}"
+                                                        CornerRadius="10" Padding="9,3">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Ellipse Width="6" Height="6"
+                                                                 Fill="{Binding StateBrush}"
+                                                                 VerticalAlignment="Center"/>
+                                                        <TextBlock Text="{Binding StateText}" FontSize="11"
+                                                                   Margin="5,0,0,0"
+                                                                   Foreground="{Binding StateBrush}"
+                                                                   VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Border>
+
+                                                <!-- 最近同步 -->
+                                                <TextBlock Grid.Column="2" Text="{Binding LastSyncText}"
+                                                           FontSize="12" VerticalAlignment="Center"
+                                                           HorizontalAlignment="Center"
+                                                           Foreground="{StaticResource TextSecondaryBrush}"/>
+
+                                                <!-- 开关（真实持久化设置） -->
+                                                <CheckBox Grid.Column="3" x:Name="AutoCommitCheck"
+                                                          Content="自动提交"
+                                                          IsChecked="{Binding AutoCommit, Mode=OneWay}"
+                                                          VerticalAlignment="Center" Click="OnCheckboxClick"/>
+                                                <CheckBox Grid.Column="4" x:Name="AutoPushCheck"
+                                                          Content="自动推送"
+                                                          IsChecked="{Binding AutoPush, Mode=OneWay}"
+                                                          VerticalAlignment="Center" Click="OnCheckboxClick"/>
+                                                <CheckBox Grid.Column="5" x:Name="EnabledCheck"
+                                                          Content="启用"
+                                                          IsChecked="{Binding Enabled, Mode=OneWay}"
+                                                          VerticalAlignment="Center" Click="OnCheckboxClick"/>
+
+                                                <!-- 操作按钮（真实引擎操作） -->
+                                                <StackPanel Grid.Column="6" Orientation="Horizontal"
+                                                            VerticalAlignment="Center">
+                                                    <Button Content="立即同步" Padding="10,0"
+                                                            IsEnabled="{Binding CanSync}"
+                                                            Click="OnSyncNowClick"/>
+                                                    <Button Content="{Binding PauseResumeText}" Padding="10,0"
+                                                            Margin="6,0,0,0" IsEnabled="{Binding CanSync}"
+                                                            Click="OnPauseResumeClick"/>
+                                                    <Button Content="移除" Padding="10,0" Margin="6,0,0,0"
+                                                            Style="{StaticResource DangerButton}"
+                                                            Click="OnRemoveClick"/>
+                                                    <Button Content="打开目录" Padding="10,0" Margin="6,0,0,0"
+                                                            Click="OnOpenFolderClick"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                        <TextBlock x:Name="EmptyReposText" Visibility="Collapsed"
+                                   Text="暂无仓库，点击右上角“添加仓库”开始管理"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   FontSize="13" Foreground="{StaticResource TextTertiaryBrush}"/>
+                    </Grid>
+                </Border>
+            </DockPanel>
+
+            <!-- ========== 页面：历史与日志（真实数据库历史 + 真实 JSONL 运行日志） ========== -->
+            <DockPanel x:Name="HistoryView" Margin="24,20,24,14" Visibility="Collapsed">
+
+                <!-- 页头 -->
+                <Grid DockPanel.Dock="Top">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="历史与日志"
+                               Style="{StaticResource PageTitleTextStyle}"
+                               VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Content="刷新" Padding="12,0"
+                            Click="OnHistoryRefreshClick"/>
+                </Grid>
+
+                <!-- 同步历史：白色内容区 -->
+                <Border Margin="0,16,0,12" Background="{StaticResource SurfaceBrush}"
+                        CornerRadius="8" BorderBrush="{StaticResource CardBorderBrush}"
+                        BorderThickness="1" SnapsToDevicePixels="True">
+                    <DockPanel>
+                        <!-- 列头 -->
+                        <Border DockPanel.Dock="Top" BorderBrush="{StaticResource RowSeparatorBrush}"
+                                BorderThickness="0,0,0,1" Padding="16,9">
                             <Grid>
                                 <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="138"/>
+                                    <ColumnDefinition Width="110"/>
+                                    <ColumnDefinition Width="88"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="86"/>
-                                    <ColumnDefinition Width="118"/>
-                                    <ColumnDefinition Width="76"/>
-                                    <ColumnDefinition Width="76"/>
-                                    <ColumnDefinition Width="64"/>
-                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-
-                                <!-- 名称与路径 -->
-                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="6,0,8,0">
-                                    <TextBlock Text="{Binding Name}" Foreground="#FFFFFFFF"
-                                               FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock Text="{Binding PathText}" Foreground="#FF9D9D9D"
-                                               FontSize="11" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
-                                </StackPanel>
-
-                                <!-- 状态 -->
-                                <TextBlock Grid.Column="1" Text="{Binding StateText}" Foreground="{Binding StateBrush}"
-                                           FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-
-                                <!-- 最近同步 -->
-                                <TextBlock Grid.Column="2" Text="{Binding LastSyncText}" Foreground="#FFB0B0B0"
-                                           FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-
-                                <!-- 开关 -->
-                                <CheckBox Grid.Column="3" x:Name="AutoCommitCheck" Content="自动提交"
-                                          IsChecked="{Binding AutoCommit, Mode=OneWay}"
-                                          Foreground="#FFE0E0E0" VerticalAlignment="Center" Click="OnCheckboxClick"/>
-                                <CheckBox Grid.Column="4" x:Name="AutoPushCheck" Content="自动推送"
-                                          IsChecked="{Binding AutoPush, Mode=OneWay}"
-                                          Foreground="#FFE0E0E0" VerticalAlignment="Center" Click="OnCheckboxClick"/>
-                                <CheckBox Grid.Column="5" x:Name="EnabledCheck" Content="启用"
-                                          IsChecked="{Binding Enabled, Mode=OneWay}"
-                                          Foreground="#FFE0E0E0" VerticalAlignment="Center" Click="OnCheckboxClick"/>
-
-                                <!-- 操作按钮 -->
-                                <StackPanel Grid.Column="6" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button Content="立即同步" Padding="8,3" Margin="2,0"
-                                            IsEnabled="{Binding CanSync}" Click="OnSyncNowClick"/>
-                                    <Button Content="{Binding PauseResumeText}" Padding="8,3" Margin="2,0"
-                                            IsEnabled="{Binding CanSync}" Click="OnPauseResumeClick"/>
-                                    <Button Content="移除" Padding="8,3" Margin="2,0" Click="OnRemoveClick"/>
-                                    <Button Content="打开目录" Padding="8,3" Margin="2,0" Click="OnOpenFolderClick"/>
-                                </StackPanel>
+                                <TextBlock Grid.Column="0" Text="时间" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="仓库" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}"/>
+                                <TextBlock Grid.Column="2" Text="类型" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}"/>
+                                <TextBlock Grid.Column="3" Text="消息" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}"/>
                             </Grid>
                         </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </ScrollViewer>
-    </DockPanel>
+
+                        <!-- 加载更多（沿用 HistoryRepository.Query 的 beforeId 分页） -->
+                        <Border DockPanel.Dock="Bottom" x:Name="LoadMorePanel" Visibility="Collapsed"
+                                BorderBrush="{StaticResource RowSeparatorBrush}" BorderThickness="0,1,0,0"
+                                Padding="0,8">
+                            <Button Content="加载更多" Padding="14,0" HorizontalAlignment="Center"
+                                    Click="OnLoadMoreClick"/>
+                        </Border>
+
+                        <Grid>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ItemsControl x:Name="HistoryList" Margin="0,2">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{StaticResource RowSeparatorBrush}"
+                                                    BorderThickness="0,0,0,1" Padding="16,8"
+                                                    ToolTip="{Binding Detail}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="138"/>
+                                                        <ColumnDefinition Width="110"/>
+                                                        <ColumnDefinition Width="88"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding TimeText}"
+                                                               FontSize="12" VerticalAlignment="Center"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding RepoName}"
+                                                               FontSize="12" VerticalAlignment="Center"
+                                                               Foreground="{StaticResource TextBodyBrush}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <Border Grid.Column="2" HorizontalAlignment="Left"
+                                                            VerticalAlignment="Center"
+                                                            Background="{Binding KindBackground}"
+                                                            CornerRadius="9" Padding="8,2">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <Ellipse Width="5" Height="5"
+                                                                     Fill="{Binding KindBrush}"
+                                                                     VerticalAlignment="Center"/>
+                                                            <TextBlock Text="{Binding KindText}" FontSize="11"
+                                                                       Margin="5,0,0,0"
+                                                                       Foreground="{Binding KindBrush}"
+                                                                       VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <TextBlock Grid.Column="3" Text="{Binding Message}"
+                                                               FontSize="12.5" VerticalAlignment="Center"
+                                                               Foreground="{StaticResource TextBodyBrush}"
+                                                               TextTrimming="CharacterEllipsis" Margin="4,0,0,0"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <TextBlock x:Name="EmptyHistoryText" Visibility="Collapsed"
+                                       Text="暂无历史记录"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       FontSize="13" Foreground="{StaticResource TextTertiaryBrush}"/>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+
+                <!-- 运行日志：白色内容区（JSONL 日志文件真实尾部内容） -->
+                <Border Background="{StaticResource SurfaceBrush}" CornerRadius="8"
+                        BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1"
+                        SnapsToDevicePixels="True" Height="172">
+                    <DockPanel Margin="16,10,16,12">
+                        <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="运行日志"
+                                       Style="{StaticResource SectionTitleTextStyle}"
+                                       VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="1" x:Name="LogFilePathText" Margin="16,0,0,0"
+                                       FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextTertiaryBrush}"
+                                       TextTrimming="CharacterEllipsis" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <TextBox x:Name="LogBox" IsReadOnly="True" IsTabStop="False"
+                                 VerticalContentAlignment="Top" TextWrapping="NoWrap"
+                                 HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                 FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Padding="8,6"/>
+                    </DockPanel>
+                </Border>
+            </DockPanel>
+        </DockPanel>
+    </Grid>
 </Window>
