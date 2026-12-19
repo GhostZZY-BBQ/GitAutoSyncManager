@@ -29,6 +29,25 @@ x86/
 *.bak
 *.old
 
+# Test temporary directories and outputs
+.testtmp/
+**/.testtmp/
+screenshots/
+**/wtemp/
+TestResults/
+**/TestResults/
+*.trx
+*.coverage
+*.coveragexml
+testrun*.txt
+
+# Temporary databases and SQLite runtime files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+
 # OS generated files
 .DS_Store
 Thumbs.db
@@ -41,4 +60,5 @@ Desktop.ini
 secrets/
 credentials/
 
-# 注意：third_party\sqlite3.dll 为必需原生依赖，刻意保留入库，勿加入忽略规则。
+# Required native dependency - intentionally tracked
+# third_party/sqlite3.dll must remain in the repository.
