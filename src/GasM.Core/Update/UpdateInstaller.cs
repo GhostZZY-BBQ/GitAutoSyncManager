@@ -124,7 +124,8 @@ public sealed class UpdateInstaller
                     " -BackupDir " + Quote(backup) +
                     " -AppPid " + Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                     " -AppExe " + Quote(appExe) +
-                    " -LogFile " + Quote(LogFilePath),
+                    " -LogFile " + Quote(LogFilePath) +
+                    " -SkipDirName " + Quote(Path.GetFileName(_updatesDirectory)),
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
@@ -267,8 +268,10 @@ public sealed class UpdateInstaller
 
     /// <summary>
     /// 生成 PowerShell 辅助脚本（UTF-8 BOM）。逻辑：等待应用进程退出（最长 120 秒）→
-    /// 从 staging 交换文件到应用目录 → 失败则从备份回滚 → 成功后重启新版本。
-    /// 全程写 install.log。脚本不引用应用目录之外的可变状态，应用退出后独立运行。
+    /// 从 staging 复制新版本文件到应用目录并清理旧版本遗留文件（避免新旧混杂）→ 失败则从备份回滚
+    /// （恢复旧版本并清除新版本新增文件）→ 重启新版本；重启失败同样必须回滚（不能只记录日志退出）。
+    /// 全程写 install.log。$SkipDirName 指定清理时必须跳过的工作目录名（updates，避免误删更新工作目录）。
+    /// 脚本不引用应用目录之外的可变状态，应用退出后独立运行。
     /// </summary>
     internal static string BuildApplyScript() =>
         """
@@ -278,7 +281,8 @@ public sealed class UpdateInstaller
             [string]$BackupDir,
             [int]$AppPid,
             [string]$AppExe,
-            [string]$LogFile
+            [string]$LogFile,
+            [string]$SkipDirName = 'updates'
         )
         $ErrorActionPreference = 'Stop'
         function Write-Log([string]$msg) {
@@ -296,6 +300,39 @@ public sealed class UpdateInstaller
                 Copy-Item -LiteralPath $_.FullName -Destination $target -Force
             }
         }
+        function Remove-StaleFiles([string]$dir, [string]$keepRoot) {
+            # 删除 $dir 下相对路径不存在于 $keepRoot 的文件；跳过 $SkipDirName 工作目录
+            $keep = @{}
+            Get-ChildItem -LiteralPath $keepRoot -Recurse -File | ForEach-Object {
+                $keep[$_.FullName.Substring($keepRoot.Length).TrimStart('\')] = $true
+            }
+            Get-ChildItem -LiteralPath $dir -Recurse -File | ForEach-Object {
+                $rel = $_.FullName.Substring($dir.Length).TrimStart('\')
+                if ($rel.StartsWith($SkipDirName + '\')) { return }
+                if (-not $keep.ContainsKey($rel)) {
+                    Remove-Item -LiteralPath $_.FullName -Force
+                    Write-Log ('removed file outside target set: ' + $rel)
+                }
+            }
+        }
+        function Remove-EmptyDirs([string]$dir) {
+            Get-ChildItem -LiteralPath $dir -Recurse -Directory |
+                Sort-Object { $_.FullName.Length } -Descending |
+                ForEach-Object {
+                    $rel = $_.FullName.Substring($dir.Length).TrimStart('\')
+                    if ($rel.StartsWith($SkipDirName + '\')) { return }
+                    if (-not (Get-ChildItem -LiteralPath $_.FullName -Force)) {
+                        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                    }
+                }
+        }
+        function Rollback-FromBackup {
+            Write-Log 'rolling back from backup...'
+            Copy-Tree $BackupDir $AppDir
+            Remove-StaleFiles $AppDir $BackupDir
+            Remove-EmptyDirs $AppDir
+            Write-Log 'rollback ok: previous version restored, partial new files removed'
+        }
         Write-Log ('started: waiting for app pid=' + $AppPid)
         $deadline = (Get-Date).AddSeconds(120)
         while ((Get-Date) -lt $deadline) {
@@ -311,12 +348,13 @@ public sealed class UpdateInstaller
         try {
             Write-Log 'swapping files...'
             Copy-Tree $StagingAppDir $AppDir
+            Remove-StaleFiles $AppDir $StagingAppDir
+            Remove-EmptyDirs $AppDir
             Write-Log 'swap ok'
         } catch {
             Write-Log ('ERROR: swap failed: ' + $_.Exception.Message + '; rolling back from backup')
             try {
-                Copy-Tree $BackupDir $AppDir
-                Write-Log 'rollback ok: previous version restored'
+                Rollback-FromBackup
             } catch {
                 Write-Log ('ERROR: rollback failed: ' + $_.Exception.Message)
             }
@@ -327,7 +365,12 @@ public sealed class UpdateInstaller
             Start-Process -FilePath $AppExe -WorkingDirectory $AppDir
             Write-Log 'relaunch issued; install complete'
         } catch {
-            Write-Log ('ERROR: relaunch failed: ' + $_.Exception.Message)
+            Write-Log ('ERROR: relaunch failed: ' + $_.Exception.Message + '; rolling back from backup')
+            try {
+                Rollback-FromBackup
+            } catch {
+                Write-Log ('ERROR: rollback failed: ' + $_.Exception.Message)
+            }
             exit 1
         }
         exit 0

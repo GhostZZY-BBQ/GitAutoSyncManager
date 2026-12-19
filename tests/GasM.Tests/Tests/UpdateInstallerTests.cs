@@ -7,9 +7,11 @@ using GasM.Tests.Framework;
 namespace GasM.Tests.Tests;
 
 /// <summary>
-/// 更新安装器测试：真实 ZIP/目录/文件操作，注入辅助进程启动器替身（绝不真启动 powershell）。
-/// 核心验证：安装全程不触碰运行中的应用目录（进程内绝不覆盖）、备份完整、脚本含回滚分支、
-/// 各类失败（结构不符/zip-slip/启动器失败）都不破坏当前版本。
+/// 更新安装器测试，分两层：
+/// 1) 编排层（InstallZipAsync）：真实 ZIP/目录/文件操作 + 注入辅助进程启动器替身（绝不真启动 powershell），
+///    验证安装全程不触碰运行中的应用目录、备份完整、脚本含回滚分支、各类失败不破坏当前版本。
+/// 2) 保护层（BuildApplyScript 生成的脚本）：真实文件系统测试——用 powershell.exe 对真实临时目录实际运行辅助脚本，
+///    验证旧版本遗留文件清理、部分安装失败回滚（恢复备份并清除新增文件）、重启失败强制回滚。
 /// 注意：测试运行器对每个测试类复用同一实例，故每个测试方法自建独立沙盒（Sandbox），互不污染。
 /// </summary>
 public sealed class UpdateInstallerTests
@@ -259,6 +261,111 @@ public sealed class UpdateInstallerTests
         Assert.Contains("exit 0", script);
     }
 
+    // ---------- 安装保护：真实文件系统测试（用 powershell.exe 实际运行辅助脚本，非脚本文本断言） ----------
+
+    [Test]
+    public void ApplyScript_RealFS_SwapSuccess_RemovesOldLeftoverFiles()
+    {
+        using Sandbox box = new();
+        string appDir = box.AppDir;
+        // 旧版本遗留文件/目录：新版本包中不含，交换后必须被清理（避免新旧混杂）
+        File.WriteAllText(Path.Combine(appDir, "leftover-old.txt"), "OLD-LEFTOVER");
+        Directory.CreateDirectory(Path.Combine(appDir, "oldsub"));
+        File.WriteAllText(Path.Combine(appDir, "oldsub", "obsolete.dll"), "OLD-OBSOLETE");
+
+        // 新版本载荷：GasM.App.exe 用真实 PE（hostname.exe 字节），交换后真实存在于应用目录
+        string staging = Path.Combine(box.Root, "staging-payload");
+        Directory.CreateDirectory(Path.Combine(staging, "data"));
+        File.WriteAllBytes(Path.Combine(staging, "GasM.App.exe"), RealExeBytes());
+        File.WriteAllText(Path.Combine(staging, "GasM.Core.dll"), "NEW-CORE");
+        File.WriteAllText(Path.Combine(staging, "data", "config.txt"), "NEW-CONFIG");
+
+        // 备份 = 旧版本快照（跳过 updates）
+        string backup = Path.Combine(box.Root, "backup");
+        UpdateInstaller.CopyDirectoryTree(appDir, backup, skipDirectoryNames: new[] { "updates" });
+
+        string scriptPath = WriteApplyScript(box);
+        // relaunch 目标改用预扫描的 System32 系统文件（hostname.exe，实测 82ms）：
+        // 用户可写目录（appDir/temp）中的 exe 副本会触发杀软实时扫描+云查询，本机（TLS 异常）下阻塞 4 秒至 3 分钟以上，极不稳定。
+        // 被测的交换/清理/exit-0 逻辑与 relaunch 目标无关，用可信系统文件消除环境性延迟。
+        string trustedExe = Path.Combine(Environment.SystemDirectory, "hostname.exe");
+        int exitCode = RunApplyScript(scriptPath, appDir, staging, backup,
+            GetDeadPid(), trustedExe, Path.Combine(box.Root, "install.log"));
+
+        Assert.Equal(0, exitCode, "交换+重启成功应返回 0");
+        Assert.False(File.Exists(Path.Combine(appDir, "leftover-old.txt")), "旧版本遗留文件必须被清理");
+        Assert.False(Directory.Exists(Path.Combine(appDir, "oldsub")), "旧版本遗留空目录必须被清理");
+        Assert.Equal("NEW-CORE", File.ReadAllText(Path.Combine(appDir, "GasM.Core.dll")));
+        Assert.Equal("NEW-CONFIG", File.ReadAllText(Path.Combine(appDir, "data", "config.txt")));
+        Assert.True(File.Exists(Path.Combine(appDir, "updates", "marker.txt")), "updates 工作目录绝不可被误删");
+    }
+
+    [Test]
+    public void ApplyScript_RealFS_PartialSwapFailure_RestoresBackupAndRemovesNewFiles()
+    {
+        using Sandbox box = new();
+        string appDir = box.AppDir;
+
+        // 新版本载荷：zzz-locked.dll 在复制期间被独占锁定 → 交换中途失败（此前已有部分新文件被复制）
+        string staging = Path.Combine(box.Root, "staging-payload");
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(staging, "GasM.App.exe"), "NEW-APP");
+        File.WriteAllText(Path.Combine(staging, "GasM.Core.dll"), "NEW-CORE");
+        string lockedFile = Path.Combine(staging, "zzz-locked.dll");
+        File.WriteAllText(lockedFile, "NEW-LOCKED");
+
+        string backup = Path.Combine(box.Root, "backup");
+        UpdateInstaller.CopyDirectoryTree(appDir, backup, skipDirectoryNames: new[] { "updates" });
+
+        string scriptPath = WriteApplyScript(box);
+        using (FileStream lockStream = new(lockedFile, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            int exitCode = RunApplyScript(scriptPath, appDir, staging, backup,
+                GetDeadPid(), Path.Combine(appDir, "GasM.App.exe"), Path.Combine(box.Root, "install.log"));
+
+            Assert.Equal(1, exitCode, "交换失败应返回 1");
+            // 回滚必须恢复旧版本，并清除新版本新增的文件（不能新旧混杂）
+            Assert.Equal("OLD-APP", File.ReadAllText(Path.Combine(appDir, "GasM.App.exe")), "回滚必须恢复旧版本主程序");
+            Assert.Equal("OLD-CORE", File.ReadAllText(Path.Combine(appDir, "GasM.Core.dll")), "回滚必须清除新版本新增文件");
+            Assert.False(File.Exists(Path.Combine(appDir, "zzz-locked.dll")), "复制失败的新文件不得残留");
+        }
+    }
+
+    [Test]
+    public void ApplyScript_RealFS_RelLaunchFailure_TriggersRollback()
+    {
+        using Sandbox box = new();
+        string appDir = box.AppDir;
+
+        // 新版本载荷：普通文件内容（交换阶段完整成功，随后 relaunch 失败）
+        string staging = Path.Combine(box.Root, "staging-payload");
+        Directory.CreateDirectory(Path.Combine(staging, "data"));
+        File.WriteAllText(Path.Combine(staging, "GasM.App.exe"), "NEW-APP");
+        File.WriteAllText(Path.Combine(staging, "GasM.Core.dll"), "NEW-CORE");
+        File.WriteAllText(Path.Combine(staging, "data", "config.txt"), "NEW-CONFIG");
+
+        string backup = Path.Combine(box.Root, "backup");
+        UpdateInstaller.CopyDirectoryTree(appDir, backup, skipDirectoryNames: new[] { "updates" });
+
+        string scriptPath = WriteApplyScript(box);
+        // 用「不存在的目标文件」触发 relaunch 失败：Start-Process 必抛异常（系统找不到指定的文件），进入回滚分支。
+        // 回滚逻辑是异常驱动的，任何启动失败（文件缺失/无效 PE/拒绝访问）都走同一分支。
+        // 刻意不用「无效 PE」触发：本机启动无效 exe 会触发杀毒实时扫描，云查询在网络/TLS 异常时阻塞数分钟，
+        // 导致测试不可接受地缓慢且不稳定（实测 352 秒；不存在的文件则 55ms 即失败）。
+        string missingExe = Path.Combine(appDir, "missing-target.exe");
+        int exitCode = RunApplyScript(scriptPath, appDir, staging, backup,
+            GetDeadPid(), missingExe, Path.Combine(box.Root, "install.log"));
+
+        Assert.Equal(1, exitCode, "重启失败应返回 1");
+        // 关键：不能只记录日志退出——必须已回滚到旧版本并清除新版本新增文件
+        Assert.Equal("OLD-APP", File.ReadAllText(Path.Combine(appDir, "GasM.App.exe")), "重启失败必须触发回滚");
+        Assert.Equal("OLD-CORE", File.ReadAllText(Path.Combine(appDir, "GasM.Core.dll")), "回滚必须清除新版本新增文件");
+        Assert.Equal("OLD-CONFIG", File.ReadAllText(Path.Combine(appDir, "data", "config.txt")), "回滚必须清除新版本新增文件");
+        string log = File.ReadAllText(Path.Combine(box.Root, "install.log"));
+        Assert.Contains("relaunch failed", log, "日志必须记录重启失败");
+        Assert.Contains("rolling back from backup", log, "日志必须记录已执行回滚");
+    }
+
     [Test]
     public void LocatePayloadRoot_SupportsRootAndSingleSubdir()
     {
@@ -279,6 +386,61 @@ public sealed class UpdateInstallerTests
     }
 
     // ---------- 辅助 ----------
+
+    /// <summary>将 BuildApplyScript 生成的脚本写入沙盒（UTF-8 BOM，兼容 Windows PowerShell 5.1）。</summary>
+    private static string WriteApplyScript(Sandbox box)
+    {
+        string scriptPath = Path.Combine(box.Root, "apply_update.ps1");
+        File.WriteAllText(scriptPath, UpdateInstaller.BuildApplyScript(), new UTF8Encoding(true));
+        return scriptPath;
+    }
+
+    /// <summary>用 powershell.exe 实际运行辅助脚本并返回退出码（真实文件操作，非脚本文本断言）。</summary>
+    private static int RunApplyScript(string scriptPath, string appDir, string stagingAppDir,
+        string backupDir, int appPid, string appExe, string logFile)
+    {
+        string args = "-NoProfile -ExecutionPolicy Bypass -File " + Q(scriptPath) +
+            " -AppDir " + Q(appDir) +
+            " -StagingAppDir " + Q(stagingAppDir) +
+            " -BackupDir " + Q(backupDir) +
+            " -AppPid " + appPid.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+            " -AppExe " + Q(appExe) +
+            " -LogFile " + Q(logFile) +
+            " -SkipDirName updates";
+        var psi = new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = args,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using Process p = Process.Start(psi)!;
+        p.StandardOutput.ReadToEnd();
+        p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        return p.ExitCode;
+    }
+
+    private static string Q(string value) => "\"" + value + "\"";
+
+    /// <summary>取一个已退出进程的 PID：脚本等待循环会立即判定该进程不在运行（hostname.exe 运行即退出）。</summary>
+    private static int GetDeadPid()
+    {
+        using Process p = Process.Start(new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "hostname.exe"),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        })!;
+        p.WaitForExit();
+        return p.Id;
+    }
+
+    /// <summary>真实 PE 字节（hostname.exe）：用作"新版本主程序"载荷，确保交换后的主程序文件是真实存在的 PE。</summary>
+    private static byte[] RealExeBytes() =>
+        File.ReadAllBytes(Path.Combine(Environment.SystemDirectory, "hostname.exe"));
 
     private static byte[] BuildInstallZip()
     {
