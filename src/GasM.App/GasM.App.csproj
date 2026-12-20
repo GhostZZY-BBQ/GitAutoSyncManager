@@ -11,6 +11,8 @@
     <AssemblyTitle>Git Auto Sync Manager</AssemblyTitle>
     <Product>Git Auto Sync Manager</Product>
     <Version>1.0.0</Version>
+    <!-- 可执行文件图标：与托盘/主窗口标题栏使用同一份多尺寸 ICO（Assets\app.ico） -->
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

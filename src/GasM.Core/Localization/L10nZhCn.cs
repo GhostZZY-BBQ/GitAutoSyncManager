@@ -194,7 +194,7 @@ internal static class L10nZhCn
         ["Tray_RegisterFailedReason"] = "Shell_NotifyIcon 注册失败（系统错误码 {0}）",
         ["Tray_NotRegisteredReason"] = "托盘图标尚未完成注册",
         ["Tray_UnavailableTitle"] = "无法隐藏到托盘",
-        ["Tray_UnavailableOnClose"] = "托盘图标尚未成功注册，主窗口将保持打开，不会在后台静默运行。\n\n原因：{0}\n\n请确认 Windows 资源管理器（通知区域）正常运行后重试。",
+        ["Tray_UnavailableOnMinimize"] = "托盘图标尚未成功注册，窗口将不会最小化到托盘。\n\n原因：{0}\n\n请确认 Windows 资源管理器（通知区域）正常运行后重试。",
 
         // ---------- 打开目录 ----------
         ["Repo_OpenNoSelection"] = "未选择仓库，无法打开目录。",

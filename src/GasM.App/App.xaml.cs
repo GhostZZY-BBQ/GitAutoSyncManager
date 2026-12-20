@@ -32,6 +32,10 @@ public partial class App : System.Windows.Application
     private MainWindow? _mainWindow;
     private readonly WindowLifecycleState _windowLifecycle = new();
 
+    /// <summary>为 true 表示正处于主窗口 Closing 事件驱动的退出流程中：窗口关闭已在进行，
+    /// ExitApplication 不再重入 Close，Shutdown 排队到当前事件处理结束后执行。</summary>
+    private bool _closingForExit;
+
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -141,7 +145,8 @@ public partial class App : System.Windows.Application
             _uploadScheduler.Start();
             LogUploadMigrationAck(host.Settings, _logger);
 
-            // 4) 托盘：失败不阻塞启动（记录具体错误）；普通关窗仍只隐藏，托盘恢复或第二实例激活可重新显示主窗口
+            // 4) 托盘：失败不阻塞启动（记录具体错误）；最小化到托盘依赖托盘注册成功，
+            // 注册失败时保留窗口并明确提示；托盘恢复或第二实例激活可重新显示主窗口
             try
             {
                 _tray = new TrayIcon(ShowMainWindow, ExitApplication, _logger);
@@ -156,6 +161,7 @@ public partial class App : System.Windows.Application
             // 5) 主窗口
             _mainWindow = new MainWindow(host, logger, _uploadService, _uploadScheduler);
             _mainWindow.Closing += OnMainWindowClosing;
+            _mainWindow.StateChanged += OnMainWindowStateChanged;
             _mainWindow.ExitRequested += ExitApplication;
             MainWindow = _mainWindow;
             _mainWindow.Show();
@@ -217,24 +223,45 @@ public partial class App : System.Windows.Application
         _mainWindow.Activate();
     }
 
-    /// <summary>仅显式退出请求放行 Close；普通关窗只有托盘已确认注册成功才隐藏，否则保持主窗口可见并提示具体原因。</summary>
+    /// <summary>关闭主窗口（X）：不再隐藏到托盘，直接进入与托盘“退出”、更新安装重启相同的统一退出流程。</summary>
     private void OnMainWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!_windowLifecycle.ShouldHideOnClose) return;
-        e.Cancel = true;
+        // 不取消本次关闭：ExitApplication 先置退出态（幂等）；窗口关闭由本事件自然完成，
+        // Shutdown 排队到当前事件处理结束后执行，避免在 Closing 内同步重入。
+        _closingForExit = true;
+        try
+        {
+            ExitApplication();
+        }
+        finally
+        {
+            _closingForExit = false;
+        }
+    }
+
+    /// <summary>
+    /// 最小化拦截：托盘已确认注册成功时隐藏到托盘，后台继续运行；
+    /// 托盘不可用时不能隐藏（否则窗口无处恢复），撤销最小化、保留窗口并明确提示原因。
+    /// </summary>
+    private void OnMainWindowStateChanged(object? sender, EventArgs e)
+    {
+        if (_mainWindow == null || _mainWindow.WindowState != WindowState.Minimized) return;
+        if (_windowLifecycle.IsExitRequested) return; // 退出流程中不再处理最小化
         bool trayRegistered = _tray?.IsRegistered == true;
         if (_windowLifecycle.CanHideToTray(trayRegistered))
         {
-            _mainWindow?.Hide();
+            _mainWindow.Hide();
+            try { _logger?.Log("INFO", "主窗口已最小化到托盘", new { pid = Environment.ProcessId }); } catch { }
             return;
         }
 
+        _mainWindow.WindowState = WindowState.Normal;
         string reason = !string.IsNullOrWhiteSpace(_trayInitializationError)
             ? _trayInitializationError!
             : _tray?.LastRegistrationError ?? L10n.T("Tray_NotRegisteredReason");
         try
         {
-            _logger?.Log("WARN", "托盘图标未注册，已阻止隐藏主窗口", new
+            _logger?.Log("WARN", "托盘图标未注册，已撤销最小化并保留主窗口", new
             {
                 trayRegistered,
                 trayInitialized = _tray != null,
@@ -244,7 +271,7 @@ public partial class App : System.Windows.Application
         catch { /* 日志失败不得影响窗口保持可见 */ }
         try
         {
-            MessageBox.Show(_mainWindow, L10n.F("Tray_UnavailableOnClose", reason),
+            MessageBox.Show(_mainWindow, L10n.F("Tray_UnavailableOnMinimize", reason),
                 L10n.T("Tray_UnavailableTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception ex)
@@ -253,10 +280,18 @@ public partial class App : System.Windows.Application
         }
     }
 
-    /// <summary>托盘“退出”与更新安装重启共用的唯一显式退出入口：先置退出态，再关闭窗口并停止后台资源。</summary>
+    /// <summary>托盘“退出”、更新安装重启与主窗口 X 关闭共用的唯一显式退出入口：
+    /// 先置退出态（幂等，只有首次返回 true），再关闭窗口并停止后台资源；
+    /// 若正处在主窗口 Closing 事件内（X 关闭），窗口关闭已在进行，不再重入 Close。</summary>
     private void ExitApplication()
     {
         if (!_windowLifecycle.TryRequestExit()) return;
+        if (_closingForExit)
+        {
+            // X 关闭路径：窗口正在关闭，排队到当前事件处理结束后再退出应用
+            Dispatcher.BeginInvoke(new Action(Shutdown), DispatcherPriority.Background);
+            return;
+        }
         try { _mainWindow?.Close(); } catch { /* 窗口可能已关闭；仍继续应用退出清理 */ }
         Shutdown();
     }

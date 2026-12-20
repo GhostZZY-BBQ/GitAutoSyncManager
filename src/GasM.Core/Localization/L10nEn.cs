@@ -194,7 +194,7 @@ internal static class L10nEn
         ["Tray_RegisterFailedReason"] = "Tray icon registration failed (Shell_NotifyIcon, system error {0})",
         ["Tray_NotRegisteredReason"] = "The tray icon has not been registered yet",
         ["Tray_UnavailableTitle"] = "Unable to hide to the tray",
-        ["Tray_UnavailableOnClose"] = "The tray icon has not been registered successfully, so the main window will stay open and the app will not run silently in the background.\n\nReason: {0}\n\nMake sure Windows Explorer (notification area) is running, then try again.",
+        ["Tray_UnavailableOnMinimize"] = "The tray icon has not been registered successfully, so the window will not be minimized to the tray.\n\nReason: {0}\n\nMake sure Windows Explorer (notification area) is running, then try again.",
 
         // ---------- Open folder ----------
         ["Repo_OpenNoSelection"] = "No repository is selected, so the folder cannot be opened.",
