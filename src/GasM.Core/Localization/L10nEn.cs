@@ -67,6 +67,10 @@ internal static class L10nEn
         // ---------- Run log ----------
         ["Log_Title"] = "Run Log",
         ["Log_OpenDir"] = "Open log folder",
+        ["Log_Clear"] = "Clear logs",
+        ["Log_ClearConfirm"] = "Clear all GasM run logs? The database, sync history, and repository files will not be deleted.",
+        ["Log_ClearSuccess"] = "Logs cleared.",
+        ["Log_ClearFailed"] = "Failed to clear logs: {0}",
         ["Log_Hint"] = "Shows the tail of the log file (up to 128 KB / 120 lines), refreshed automatically every 5 seconds while this page is visible.",
         ["Log_NotGenerated"] = "(The log file has not been created yet)",
 

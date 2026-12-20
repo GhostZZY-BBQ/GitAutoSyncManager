@@ -67,6 +67,10 @@ internal static class L10nZhCn
         // ---------- 运行日志 ----------
         ["Log_Title"] = "运行日志",
         ["Log_OpenDir"] = "打开日志目录",
+        ["Log_Clear"] = "清空日志",
+        ["Log_ClearConfirm"] = "确定清空 GasM 自己的全部运行日志吗？数据库、同步历史和仓库文件不会被删除。",
+        ["Log_ClearSuccess"] = "日志已清空。",
+        ["Log_ClearFailed"] = "日志清空失败：{0}",
         ["Log_Hint"] = "显示日志文件尾部内容（最多 128 KB / 120 行），页面可见时每 5 秒自动刷新",
         ["Log_NotGenerated"] = "（日志文件尚未生成）",
 

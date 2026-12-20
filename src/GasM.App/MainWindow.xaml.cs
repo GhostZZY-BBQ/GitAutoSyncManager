@@ -981,6 +981,29 @@ public partial class MainWindow : Window
         RefreshLogTail();
     }
 
+    private void OnClearLogsClick(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, L10n.T("Log_ClearConfirm"), L10n.T("Log_Clear"),
+                MessageBoxButton.OKCancel, MessageBoxImage.Question,
+                MessageBoxResult.Cancel) != MessageBoxResult.OK)
+            return;
+        try
+        {
+            _logger.ClearLogs();
+            _logger.Log("INFO", "运行日志已清空");
+            RefreshLogTail();
+            MessageBox.Show(this, L10n.T("Log_ClearSuccess"), L10n.T("Log_Clear"),
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            LogWarn("清空运行日志失败", ex);
+            RefreshLogTail();
+            MessageBox.Show(this, L10n.F("Log_ClearFailed", ex.Message), L10n.T("Log_Clear"),
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
     private void OnOpenLogDirectoryClick(object sender, RoutedEventArgs e)
     {
         try
