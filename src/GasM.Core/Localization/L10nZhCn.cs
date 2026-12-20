@@ -132,7 +132,7 @@ internal static class L10nZhCn
         ["AddRepo_Browse"] = "浏览...",
         ["AddRepo_Name"] = "名称（留空则用文件夹名）",
         ["AddRepo_Hint"] = "添加后由自动扫描上传或一键上传统一处理提交与推送",
-        ["AddRepo_Add"] = "添加",
+        ["AddRepo_Add"] = "添加仓库",
         ["AddRepo_FolderDialogTitle"] = "选择仓库文件夹",
         ["AddRepo_PathRequired"] = "请输入仓库路径",
         ["AddRepo_PathNotExist"] = "路径不存在: {0}",

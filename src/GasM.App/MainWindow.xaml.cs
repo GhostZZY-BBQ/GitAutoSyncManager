@@ -86,8 +86,8 @@ public partial class MainWindow : Window
     private UpdateReleaseInfo? _lastDownloadRelease;
     private UpdateInstallResult? _lastInstallResult;
 
-    /// <summary>托盘"退出"时置 true，关窗才真正退出（默认关窗藏入托盘）。</summary>
-    public bool AllowClose { get; set; }
+    /// <summary>更新安装等流程请求真正退出应用；由 App 的统一退出入口处理。</summary>
+    public event Action? ExitRequested;
 
     private sealed record Bridge(RepoSession Session, Action<RepoState> OnState, Action<HistoryEvent> OnHistory);
 
@@ -176,6 +176,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        ExitRequested = null;
         L10n.LanguageChanged -= OnLanguageChanged;
         StopLogAutoRefresh();
         try { _dashboardTimer?.Stop(); } catch { }
@@ -469,13 +470,17 @@ public partial class MainWindow : Window
 
     // ---------- 工具栏 ----------
 
-    private async void OnAddRepoClick(object sender, RoutedEventArgs e)
+    private void OnAddRepoClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new AddRepoDialog { Owner = this };
-        bool? ok = dlg.ShowDialog();
-        if (ok != true || dlg.Result == null) return;
+        var dlg = new AddRepoDialog(AddRepoFromDialogAsync) { Owner = this };
+        if (dlg.ShowDialog() != true || dlg.Result == null) return;
+        // 对话框内已等待 EngineHost.AddRepoAsync 完成；关闭后立即重建列表，保证新仓库可见。
+        RebuildList();
+    }
 
-        RepoInfo repo = dlg.Result;
+    /// <summary>对话框提交回调：真实校验/添加/启动 engine 与日志均由主窗口处理，异常交回对话框保留输入并展示。</summary>
+    private async Task AddRepoFromDialogAsync(RepoInfo repo)
+    {
         try
         {
             await _host.AddRepoAsync(repo);
@@ -484,8 +489,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Log("ERROR", "添加仓库失败", new { repo.Path, error = ex.Message });
-            MessageBox.Show(this, L10n.F("AddRepo_Failed", ex.Message), "Git Auto Sync Manager",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            throw;
         }
     }
 
@@ -1279,8 +1283,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                AllowClose = true;
-                Close();
+                ExitRequested?.Invoke();
             }
             catch { /* 应用正在退出 */ }
         }));

@@ -66,9 +66,9 @@ public sealed class EngineHost : IDisposable, IAsyncDisposable
     {
         EnsureNotStopped();
         if (string.IsNullOrWhiteSpace(repo.Path) || !Directory.Exists(repo.Path))
-            throw new ArgumentException(L10n.F("Msg_Host_RepoPathNotExist", repo.Path), nameof(repo));
+            throw new ArgumentException(L10n.F("Msg_Host_RepoPathNotExist", repo.Path));
         if (!await new GitRepo(repo.Path).IsRepoAsync())
-            throw new ArgumentException(L10n.F("Msg_Host_NotGitRepo", repo.Path), nameof(repo));
+            throw new ArgumentException(L10n.F("Msg_Host_NotGitRepo", repo.Path));
 
         RepoSession session;
         lock (_gate)

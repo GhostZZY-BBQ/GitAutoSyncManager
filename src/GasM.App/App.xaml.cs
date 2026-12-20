@@ -29,7 +29,7 @@ public partial class App : System.Windows.Application
     private UploadScheduler? _uploadScheduler;
     private TrayIcon? _tray;
     private MainWindow? _mainWindow;
-    private bool _allowClose;
+    private readonly WindowLifecycleState _windowLifecycle = new();
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -140,7 +140,7 @@ public partial class App : System.Windows.Application
             _uploadScheduler.Start();
             LogUploadMigrationAck(host.Settings, _logger);
 
-            // 4) 托盘：失败不阻塞启动（记录具体错误）；托盘不可用时关窗即退出，避免产生不可见进程
+            // 4) 托盘：失败不阻塞启动（记录具体错误）；普通关窗仍只隐藏，托盘恢复或第二实例激活可重新显示主窗口
             try
             {
                 _tray = new TrayIcon(ShowMainWindow, ExitApplication, _logger);
@@ -154,6 +154,7 @@ public partial class App : System.Windows.Application
             // 5) 主窗口
             _mainWindow = new MainWindow(host, logger, _uploadService, _uploadScheduler);
             _mainWindow.Closing += OnMainWindowClosing;
+            _mainWindow.ExitRequested += ExitApplication;
             MainWindow = _mainWindow;
             _mainWindow.Show();
 
@@ -208,37 +209,25 @@ public partial class App : System.Windows.Application
 
     private void ShowMainWindow()
     {
-        if (_mainWindow == null) return;
+        if (_mainWindow == null || !_windowLifecycle.CanShowMainWindow) return;
         if (!_mainWindow.IsVisible) _mainWindow.Show();
         _mainWindow.WindowState = WindowState.Normal;
         _mainWindow.Activate();
     }
 
-    /// <summary>关窗默认藏入托盘；托盘不可用（未创建或 shell 拒绝注册）时关窗即退出，避免进程"隐形"存活。</summary>
+    /// <summary>普通关窗只隐藏主窗口并保留托盘/后台服务；仅托盘退出或更新安装等显式退出请求才真正放行 Close。</summary>
     private void OnMainWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (_allowClose) return;
-        if (_tray?.IsRegistered == true)
-        {
-            e.Cancel = true;
-            _mainWindow?.Hide();
-        }
-        else
-        {
-            _allowClose = true;
-            Shutdown();
-        }
+        if (!_windowLifecycle.ShouldHideOnClose) return;
+        e.Cancel = true;
+        _mainWindow?.Hide();
     }
 
-    private void OnRequestClose()
-    {
-        _allowClose = true;
-        _mainWindow?.Close();
-    }
-
+    /// <summary>托盘“退出”与更新安装重启共用的唯一显式退出入口：先置退出态，再关闭窗口并停止后台资源。</summary>
     private void ExitApplication()
     {
-        OnRequestClose();
+        if (!_windowLifecycle.TryRequestExit()) return;
+        try { _mainWindow?.Close(); } catch { /* 窗口可能已关闭；仍继续应用退出清理 */ }
         Shutdown();
     }
 
