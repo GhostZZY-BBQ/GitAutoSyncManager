@@ -45,7 +45,7 @@ If you maintain only one repository, prefer the command line, or need advanced b
 | **Remote-state check** | Fetch remote state before pushing and stop if the remote branch is ahead | Avoid overwriting remote history with a force push |
 | **Sync history and runtime logs** | Review upload results, failures and application events | Make troubleshooting easier |
 | **System tray** | Hide the main window to the tray, restore it later or exit from the tray menu | Keep the application available without occupying the desktop |
-| **In-app updates** | Check GitHub Releases, download updates and verify package integrity; ZIP updates use backup and rollback protection | Make updating more controlled |
+| **In-app updates** | Check GitHub Releases, download and verify ZIP portable packages, back up the current version and wait for startup health confirmation; roll back automatically on startup failure | Make updating more controlled and reduce the risk of an unusable version after a failed startup |
 | **Port inspection** | Read local TCP/UDP listeners and show process details when available | Help diagnose local port conflicts |
 
 > One-click upload and scheduled scanning use the same upload pipeline. A scan with no eligible changes does not create an empty commit.
@@ -69,7 +69,7 @@ Build a Release version:
 
     dotnet build src/GasM.App/GasM.App.csproj -c Release
 
-> If an official installer is published, download it from [GitHub Releases](https://github.com/GhostZZY-BBQ/GitAutoSyncManager/releases). If no installer is available, use the source instructions above.
+> Official releases are ZIP portable packages only. Download the ZIP from [GitHub Releases](https://github.com/GhostZZY-BBQ/GitAutoSyncManager/releases), extract it to any directory and run `GasM.App.exe`; no installation is required. The .NET 10 Desktop Runtime and local Git are still required.
 
 ## How to use
 
@@ -128,9 +128,11 @@ Port inspection is read-only. It reports listeners; it does not terminate proces
 Open **Settings → Check for Updates**:
 
 - Check manually or enable periodic automatic checks.
-- Downloaded update packages are checked for integrity.
-- ZIP portable updates use a backup and protected installation flow; the installer attempts to restore the backup if installation fails.
-- EXE/MSI installers are downloaded and verified, then must be launched manually by the user.
+- Official releases are ZIP portable packages only; in-app updates handle ZIP packages only.
+- Downloaded packages are verified for file size (when supplied in release metadata), SHA-256 (when declared in the release notes) and ZIP structure integrity.
+- Before installation, the current version is backed up; a helper waits for the old app to exit, swaps files and launches the new version.
+- Only after required initialization, the tray attempt and showing the main window are complete does the new version write a ready health marker bound to this update's token, its PID and process start time. The helper confirms the update only when the marker identity matches.
+- On a failed marker, early exit or health-confirmation timeout, the helper terminates the abnormal new process, restores the previous version from backup and relaunches it. If the helper exits unexpectedly, the watch/recovery flow takes over; if rollback itself fails, the backup and pending recovery state are preserved rather than reporting a false recovery.
 
 ## Safety and known limitations
 
@@ -144,7 +146,7 @@ GasM is designed to avoid destructive Git automation:
 - **GasM is not a merge-conflict resolver.** If the remote has new commits, use a Git client or Git commands to resolve the merge/rebase, then upload again.
 - **Secret scanning is not a guarantee.** It detects some common credential patterns but cannot identify every possible secret. Avoid storing passwords, tokens or private keys in repository files.
 - **Scheduled scanning requires the application to remain running.** GasM is not a Windows service and does not continue after the application exits.
-- **Update rollback has limits.** Current protection primarily covers installation or file-swap failures. A crash or initialization failure after the new version has started is not guaranteed to trigger rollback.
+- **Automatic update rollback depends on a usable backup and file system.** Startup failures, initialization failures, early exits or health-confirmation timeouts trigger automatic rollback and relaunch of the previous version. If rollback or relaunching the previous version itself fails, the backup, pending recovery state and error logs are preserved rather than reporting a false recovery; manual intervention may then be required.
 
 Keep independent backups of important projects. An automated sync tool does not replace version control, remote backups or human review.
 
