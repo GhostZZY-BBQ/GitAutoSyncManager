@@ -191,6 +191,18 @@ internal static class L10nEn
         ["Tray_Show"] = "Show main window",
         ["Tray_Exit"] = "Exit",
         ["Tray_Tip"] = "Git Auto Sync Manager",
+        ["Tray_RegisterFailedReason"] = "Tray icon registration failed (Shell_NotifyIcon, system error {0})",
+        ["Tray_NotRegisteredReason"] = "The tray icon has not been registered yet",
+        ["Tray_UnavailableTitle"] = "Unable to hide to the tray",
+        ["Tray_UnavailableOnClose"] = "The tray icon has not been registered successfully, so the main window will stay open and the app will not run silently in the background.\n\nReason: {0}\n\nMake sure Windows Explorer (notification area) is running, then try again.",
+
+        // ---------- Open folder ----------
+        ["Repo_OpenNoSelection"] = "No repository is selected, so the folder cannot be opened.",
+        ["FolderOpen_PathRequired"] = "The folder path is empty and cannot be opened.",
+        ["FolderOpen_InvalidPath"] = "Invalid folder path: {0}\n{1}",
+        ["FolderOpen_NotFoundOrUnavailable"] = "The folder does not exist or is unavailable: {0}",
+        ["FolderOpen_AccessDenied"] = "Cannot access the folder: {0}\n{1}",
+        ["FolderOpen_ExplorerFailed"] = "Failed to launch Windows Explorer to open the folder: {0}",
 
         // ---------- App startup / dialogs ----------
         ["App_AlreadyRunning"] = "Git Auto Sync Manager is already running. Please check the system tray.",

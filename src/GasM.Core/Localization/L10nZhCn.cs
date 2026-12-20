@@ -191,6 +191,18 @@ internal static class L10nZhCn
         ["Tray_Show"] = "显示主窗口",
         ["Tray_Exit"] = "退出",
         ["Tray_Tip"] = "Git Auto Sync Manager",
+        ["Tray_RegisterFailedReason"] = "Shell_NotifyIcon 注册失败（系统错误码 {0}）",
+        ["Tray_NotRegisteredReason"] = "托盘图标尚未完成注册",
+        ["Tray_UnavailableTitle"] = "无法隐藏到托盘",
+        ["Tray_UnavailableOnClose"] = "托盘图标尚未成功注册，主窗口将保持打开，不会在后台静默运行。\n\n原因：{0}\n\n请确认 Windows 资源管理器（通知区域）正常运行后重试。",
+
+        // ---------- 打开目录 ----------
+        ["Repo_OpenNoSelection"] = "未选择仓库，无法打开目录。",
+        ["FolderOpen_PathRequired"] = "目录路径为空，无法打开。",
+        ["FolderOpen_InvalidPath"] = "目录路径无效：{0}\n{1}",
+        ["FolderOpen_NotFoundOrUnavailable"] = "目录不存在或无法访问：{0}",
+        ["FolderOpen_AccessDenied"] = "无法访问目录：{0}\n{1}",
+        ["FolderOpen_ExplorerFailed"] = "无法启动 Windows 资源管理器打开目录：{0}",
 
         // ---------- 应用启动 / 对话框 ----------
         ["App_AlreadyRunning"] = "Git Auto Sync Manager 已在运行，请查看系统托盘。",

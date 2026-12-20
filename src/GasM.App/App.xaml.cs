@@ -28,6 +28,7 @@ public partial class App : System.Windows.Application
     private UploadService? _uploadService;
     private UploadScheduler? _uploadScheduler;
     private TrayIcon? _tray;
+    private string? _trayInitializationError;
     private MainWindow? _mainWindow;
     private readonly WindowLifecycleState _windowLifecycle = new();
 
@@ -148,6 +149,7 @@ public partial class App : System.Windows.Application
             catch (Exception ex)
             {
                 _tray = null;
+                _trayInitializationError = ex.Message;
                 _logger?.Log("ERROR", "托盘初始化失败", new { error = ex.Message, detail = ex.ToString() });
             }
 
@@ -215,12 +217,40 @@ public partial class App : System.Windows.Application
         _mainWindow.Activate();
     }
 
-    /// <summary>普通关窗只隐藏主窗口并保留托盘/后台服务；仅托盘退出或更新安装等显式退出请求才真正放行 Close。</summary>
+    /// <summary>仅显式退出请求放行 Close；普通关窗只有托盘已确认注册成功才隐藏，否则保持主窗口可见并提示具体原因。</summary>
     private void OnMainWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (!_windowLifecycle.ShouldHideOnClose) return;
         e.Cancel = true;
-        _mainWindow?.Hide();
+        bool trayRegistered = _tray?.IsRegistered == true;
+        if (_windowLifecycle.CanHideToTray(trayRegistered))
+        {
+            _mainWindow?.Hide();
+            return;
+        }
+
+        string reason = !string.IsNullOrWhiteSpace(_trayInitializationError)
+            ? _trayInitializationError!
+            : _tray?.LastRegistrationError ?? L10n.T("Tray_NotRegisteredReason");
+        try
+        {
+            _logger?.Log("WARN", "托盘图标未注册，已阻止隐藏主窗口", new
+            {
+                trayRegistered,
+                trayInitialized = _tray != null,
+                reason,
+            });
+        }
+        catch { /* 日志失败不得影响窗口保持可见 */ }
+        try
+        {
+            MessageBox.Show(_mainWindow, L10n.F("Tray_UnavailableOnClose", reason),
+                L10n.T("Tray_UnavailableTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            try { _logger?.Log("ERROR", "显示托盘不可用提示失败", new { error = ex.Message }); } catch { }
+        }
     }
 
     /// <summary>托盘“退出”与更新安装重启共用的唯一显式退出入口：先置退出态，再关闭窗口并停止后台资源。</summary>

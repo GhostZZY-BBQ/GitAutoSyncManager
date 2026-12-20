@@ -536,12 +536,14 @@ public partial class MainWindow : Window
     private void OnOpenFolderClick(object sender, RoutedEventArgs e)
     {
         RepoRow? row = RowOf(sender);
-        if (row == null) return;
-        try
+        if (row == null)
         {
-            Process.Start(new ProcessStartInfo { FileName = row.PathText, UseShellExecute = true });
+            try { _logger.Log("WARN", "打开仓库目录失败：未选择仓库"); } catch { }
+            MessageBox.Show(this, L10n.T("Repo_OpenNoSelection"), "Git Auto Sync Manager",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
         }
-        catch (Exception ex) { LogWarn("打开目录失败", ex); }
+        OpenDirectoryInExplorer(row.PathText, "repo");
     }
 
     private void OnGitignoreOptimizeClick(object sender, RoutedEventArgs e)
@@ -1010,15 +1012,100 @@ public partial class MainWindow : Window
 
     private void OnOpenLogDirectoryClick(object sender, RoutedEventArgs e)
     {
+        OpenDirectoryInExplorer(_logger.DirectoryPath, "log");
+    }
+
+    /// <summary>校验目录后用独立 explorer.exe 进程打开，失败时记录详情并向用户显示明确提示。</summary>
+    private bool OpenDirectoryInExplorer(string? rawPath, string kind)
+    {
+        DirectoryOpenValidation check = DirectoryOpenValidator.Validate(rawPath);
+        switch (check.Status)
+        {
+            case DirectoryOpenStatus.PathRequired:
+                LogDirectoryOpenFailure(kind, check);
+                MessageBox.Show(this, L10n.T("FolderOpen_PathRequired"), "Git Auto Sync Manager",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            case DirectoryOpenStatus.InvalidPath:
+                LogDirectoryOpenFailure(kind, check);
+                MessageBox.Show(this, L10n.F("FolderOpen_InvalidPath", check.FullPath, check.ErrorDetail),
+                    "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            case DirectoryOpenStatus.NotFoundOrUnavailable:
+                LogDirectoryOpenFailure(kind, check);
+                string missing = check.ErrorDetail.Length > 0
+                    ? $"{check.FullPath}\n{check.ErrorDetail}"
+                    : check.FullPath;
+                MessageBox.Show(this, L10n.F("FolderOpen_NotFoundOrUnavailable", missing),
+                    "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            case DirectoryOpenStatus.AccessDenied:
+                LogDirectoryOpenFailure(kind, check);
+                MessageBox.Show(this, L10n.F("FolderOpen_AccessDenied", check.FullPath, check.ErrorDetail),
+                    "Git Auto Sync Manager", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            case DirectoryOpenStatus.Valid:
+                break;
+            default:
+                LogDirectoryOpenFailure(kind, check);
+                MessageBox.Show(this, L10n.F("FolderOpen_NotFoundOrUnavailable", check.FullPath), "Git Auto Sync Manager",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+        }
+
         try
         {
-            string path = _logger.CurrentFilePath;
-            string dir = Path.GetDirectoryName(path) ?? "";
-            if (dir.Length == 0)
-                dir = AppPaths.GetLogDirectory(AppPaths.GetBaseDirectory());
-            Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+            string explorerExe = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            if (!File.Exists(explorerExe))
+                throw new FileNotFoundException("Windows Explorer executable was not found.", explorerExe);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = explorerExe,
+                UseShellExecute = false,
+            };
+            psi.ArgumentList.Add(check.FullPath);
+            using Process? explorer = Process.Start(psi);
+            if (explorer is null)
+                throw new InvalidOperationException("Process.Start returned null for Windows Explorer.");
+
+            try { _logger.Log("INFO", "已打开目录", new { kind, path = check.FullPath, explorerPid = explorer.Id }); }
+            catch { /* 日志失败不影响已成功打开的目录 */ }
+            return true;
         }
-        catch (Exception ex) { LogWarn("打开日志目录失败", ex); }
+        catch (Exception ex)
+        {
+            try
+            {
+                _logger.Log("ERROR", "启动 Windows 资源管理器打开目录失败", new
+                {
+                    kind,
+                    path = check.FullPath,
+                    exception = ex.GetType().Name,
+                    error = ex.Message,
+                });
+            }
+            catch { }
+            MessageBox.Show(this, L10n.F("FolderOpen_ExplorerFailed", ex.Message), "Git Auto Sync Manager",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+    }
+
+    private void LogDirectoryOpenFailure(string kind, DirectoryOpenValidation check)
+    {
+        try
+        {
+            _logger.Log("WARN", "目录无法打开", new
+            {
+                kind,
+                status = check.Status.ToString(),
+                path = check.FullPath,
+                detail = check.ErrorDetail,
+            });
+        }
+        catch { /* 日志失败不阻断错误提示 */ }
     }
 
     private void StartLogAutoRefresh()

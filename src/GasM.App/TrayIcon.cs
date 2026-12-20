@@ -61,6 +61,9 @@ public sealed class TrayIcon : IDisposable
     /// <summary>shell 是否接受了托盘注册（NIM_ADD 返回值）。</summary>
     public bool IsRegistered => _registered;
 
+    /// <summary>最近一次托盘注册失败原因（成功注册后清空）；供主窗口关闭被阻止时向用户展示。</summary>
+    public string? LastRegistrationError { get; private set; }
+
     public TrayIcon(Action onShowWindow, Action onExit, JsonLineLogger? logger = null)
     {
         _onShowWindow = onShowWindow ?? throw new ArgumentNullException(nameof(onShowWindow));
@@ -137,6 +140,7 @@ public sealed class TrayIcon : IDisposable
             _registered = ok;
             if (ok)
             {
+                LastRegistrationError = null;
                 _logger?.Log("INFO", "托盘图标注册成功", new
                 {
                     reason,
@@ -147,22 +151,24 @@ public sealed class TrayIcon : IDisposable
             }
             else
             {
+                int lastError = Marshal.GetLastWin32Error();
+                LastRegistrationError = L10n.F("Tray_RegisterFailedReason", $"0x{(uint)lastError:X8}");
                 if (verbose)
-                    LogRegistrationFailure(reason);
+                    LogRegistrationFailure(reason, lastError);
             }
         }
         catch (Exception ex)
         {
             _registered = false;
+            LastRegistrationError = $"{ex.GetType().Name}: {ex.Message}";
             if (verbose)
                 _logger?.Log("ERROR", "托盘图标注册异常", new { reason, error = ex.Message, detail = ex.ToString() });
         }
     }
 
     /// <summary>注册失败归因日志：GetLastError + Shell_TrayWnd 窗口存在性 + explorer 进程存在性。</summary>
-    private void LogRegistrationFailure(string reason)
+    private void LogRegistrationFailure(string reason, int lastError)
     {
-        int lastError = Marshal.GetLastWin32Error();
         IntPtr trayWnd = IntPtr.Zero;
         string trayWndText;
         try

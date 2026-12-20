@@ -36,7 +36,18 @@ public sealed class WindowLifecycleStateTests
         Assert.True(state.IsExitRequested);
         Assert.False(state.ShouldHideOnClose, "真正退出流程不得再被 Closing 拦截");
         Assert.False(state.CanShowMainWindow, "退出流程中不得再恢复窗口");
+        Assert.False(state.CanHideToTray(trayRegistered: true), "退出流程中不得再隐藏到托盘");
         Assert.False(state.TryRequestExit(), "重复退出请求应幂等忽略");
         Assert.True(state.IsExitRequested);
+    }
+
+    [Test]
+    public void CanHideToTray_RequiresConfirmedRegistration_BeforeExit()
+    {
+        var state = new WindowLifecycleState();
+        Assert.False(state.CanHideToTray(trayRegistered: false),
+            "托盘未确认注册成功时不得隐藏主窗口");
+        Assert.True(state.CanHideToTray(trayRegistered: true),
+            "托盘已确认注册成功且未退出时允许隐藏主窗口");
     }
 }
