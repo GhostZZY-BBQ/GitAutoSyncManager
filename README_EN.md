@@ -10,9 +10,10 @@ GasM is designed for users who maintain several Git projects and prefer a graphi
 - **One-click upload** — Check repository changes and commit and push eligible updates through one workflow.
 - **Scheduled scanning and upload** — Scan enabled repositories at a configured interval and upload eligible changes automatically.
 - **Automatic commit messages** — Generate a non-empty commit message, with a fallback summary if generation fails.
+- **Gitignore optimization** — Check a project's `.gitignore` rules, preview suggested improvements, and apply them safely after confirmation.
 - **Safety checks** — Check candidate files for suspected secrets and check remote state before pushing. A remote branch that is ahead blocks the push.
 - **Sync history and logs** — Review upload results, repository status and runtime logs.
-- **System tray** — Minimize the app to the tray and keep it running in the background.
+- **System tray** — Minimize the app to the system tray while it continues running in the background; double-click the tray icon to restore the window.
 - **Port inspection** — View local TCP/UDP listening ports and owning processes when available.
 - **In-app updates** — Check for new versions and update with ZIP portable packages, with an attempt to restore the previous version if an update fails.
 
@@ -49,8 +50,9 @@ dotnet build src/GasM.App/GasM.App.csproj -c Release
 1. Add existing local Git repositories in **Repository Management**.
 2. Use **One-click Upload** when needed, or enable **Scheduled Scanning and Upload** in Settings and choose an interval.
 3. Review results in **Sync History** and **Runtime Logs**.
+4. Use Gitignore optimization to review the scan results and suggested rules, then confirm whether to apply them.
 
-Scheduled scanning runs only while GasM is running. You can minimize it to the system tray. Scanning stops when the application exits or the computer is asleep or powered off.
+Scheduled scanning runs only while GasM is running. Clicking the window's close button (X) exits the application completely. Clicking the minimize button (—) hides it in the system tray while background tasks continue. Double-click the tray icon to restore the main window, or use the tray menu to exit.
 
 ## Safety and limitations
 
@@ -58,6 +60,7 @@ Scheduled scanning runs only while GasM is running. You can minimize it to the s
 - A remote branch that is ahead blocks the push; GasM does not overwrite remote history.
 - If the user's staging area already contains staged changes, automatic committing yields and does not include those staged files.
 - Secret detection cannot identify every possible sensitive value. Review repository contents and avoid committing passwords, tokens or private keys.
+- Gitignore optimization displays its findings and suggestions first; rules are applied only after user confirmation.
 - GasM does not resolve merge conflicts automatically. Use Git tools to resolve remote changes before uploading again.
 - Port inspection is read-only and does not terminate processes or attempt to free ports.
 - Repository paths, settings, sync history and logs are stored locally. Git authentication is handled by the local Git credential configuration.
