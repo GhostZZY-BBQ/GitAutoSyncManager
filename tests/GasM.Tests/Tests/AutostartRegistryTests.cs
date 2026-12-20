@@ -10,7 +10,7 @@ public sealed class AutostartRegistryTests
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern int RegDeleteTree(IntPtr hKey, string subKey);
 
-    private static readonly IntPtr HKCU = new(unchecked((int)0x80000002));
+    private static readonly IntPtr HKCU = new(unchecked((int)0x80000001));
 
     [Test]
     public void Enable_Overwrite_Disable_RoundTrip()

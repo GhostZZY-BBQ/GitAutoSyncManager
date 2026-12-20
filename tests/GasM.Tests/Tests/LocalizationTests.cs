@@ -27,18 +27,19 @@ public sealed class LocalizationTests : IDisposable
     private static string CreateRoot()
     {
         string preferred = Path.Combine(@"F:\test\GitAutoSyncManager", "localization");
+        string preferredRoot = Path.Combine(preferred, Guid.NewGuid().ToString("N"));
         try
         {
-            Directory.CreateDirectory(preferred);
-            return Path.Combine(preferred, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(preferredRoot);
+            return preferredRoot;
         }
         catch (Exception ex)
         {
-            string fallback = Path.Combine(Path.GetTempPath(), "GasM-LocalizationTests");
+            string fallback = Path.Combine(Path.GetTempPath(), "GasM-LocalizationTests", Guid.NewGuid().ToString("N"));
             Console.WriteLine("[LocalizationTests] 提示：F:\\test\\GitAutoSyncManager 当前环境不可写（" +
                               ex.GetType().Name + "），测试产物回退到 " + fallback);
             Directory.CreateDirectory(fallback);
-            return Path.Combine(fallback, Guid.NewGuid().ToString("N"));
+            return fallback;
         }
     }
 
