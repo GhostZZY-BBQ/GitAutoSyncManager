@@ -369,14 +369,19 @@ public static class GitignoreOptimizer
         string r = rule.Trim();
         if (r.Length == 0) return null;
 
+        // 复杂 glob（含 ?、[ 或开头之外的 *）：无法可靠生成匹配样本，标记为"未验证"（而非误报"验证失败"）。
+        // 必须先于纯扩展名分支判定：如 *.py[cod] —— 若纯扩展名分支在前，会生成样本
+        // "__gasM_probe__.py[cod]"，其中 "[cod]" 被当作字面字符，而规则中 [cod] 是字符类
+        // （匹配 .pyc/.pyo/.pyd），样本永不被规则忽略，会误判"验证失败"并触发整体回滚。
+        if (r.Contains('?') || r.Contains('[') || r.IndexOf('*', 1) >= 0)
+            return null;
+
         // 纯扩展名规则 *.ext：唯一通配符是开头的 *，样本可可靠生成。
         if (r.StartsWith("*."))
             return "__gasM_probe__" + r[1..];
 
-        // 复杂 glob（含 *、?、[）：无法可靠生成匹配样本，标记为"未验证"（而非误报"验证失败"）。
-        // 必须先于目录规则判定：如 [Bb]in/ —— 字面样本 "[Bb]in/__gasM_probe__.txt" 并不匹配
-        // 字符类规则 [Bb]in（该规则只匹配 bin/Bin），若生成会误判失败并触发错误回滚。
-        if (r.Contains('*') || r.Contains('?') || r.Contains('['))
+        // 以 * 开头但非 *.ext 的规则（如 *$py.class）：同样无法可靠生成样本。
+        if (r.Contains('*'))
             return null;
 
         if (r.EndsWith('/'))

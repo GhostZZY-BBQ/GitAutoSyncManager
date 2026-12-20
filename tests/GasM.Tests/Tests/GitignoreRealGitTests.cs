@@ -182,6 +182,45 @@ public sealed class GitignoreRealGitTests : IDisposable
     }
 
     [Test]
+    public async Task Apply_PythonTemplate_PyCodCharacterClassRule_NotFalselyRolledBack()
+    {
+        // 回归测试（缺陷修复）："*.py[cod]" 曾命中 SamplePathForRule 的"纯扩展名"分支，
+        // 生成样本 "__gasM_probe__.py[cod]" —— 样本中的 "[cod]" 是字面字符，而规则中
+        // 它是字符类，样本永不被规则忽略，导致误报"验证失败"并整体回滚，python 项目无法使用。
+        // 修复后该规则应标记为 Unverified，apply 正常完成，且规则在真实 git 中生效。
+        string repo = await InitRepoWithCommit("python-pycod",
+            ("requirements.txt", "requests\n"),   // 标志文件 → 选中 python 模板
+            ("app.py", "print('hi')\n"));
+
+        var plan = GitignoreOptimizer.Plan(repo);
+        Assert.True(plan.SelectedTemplates.Any(t => t.Id == "python"), "应选中 python 模板");
+        Assert.True(plan.Additions.Any(a => a.Rule == "*.py[cod]"), "python 模板应新增 *.py[cod]");
+
+        string backupDir = Path.Combine(_instanceRoot, "backups-py");
+        var result = await GitignoreOptimizer.ApplyAsync(repo, plan, backupDirectory: backupDir);
+
+        Assert.True(result.Written, "apply 应完成写入: " + result.Summary);
+        Assert.False(result.RolledBack, "不应回滚: " + result.Summary);
+        Assert.True(
+            result.Verification.All(v => v.Status != GitignoreRuleVerificationStatus.Failed),
+            "不应有任何规则验证 Failed: " + result.Summary);
+
+        var cod = result.Verification.Single(v => v.Rule == "*.py[cod]");
+        Assert.True(cod.Status == GitignoreRuleVerificationStatus.Unverified,
+            $"*.py[cod] 应为 Unverified（字符类规则无法可靠生成样本），实际: {cod.Status} {cod.Detail}");
+
+        // Unverified 仅表示"未生成样本"，规则本身必须在真实 git 中生效
+        string written = await File.ReadAllTextAsync(Path.Combine(repo, ".gitignore"));
+        Assert.Contains("*.py[cod]", written);
+        var git = new GitRepo(repo);
+        var ci = await git.CheckIgnoreAsync(new[] { "foo.pyc", "foo.pyd", "foo.pyx" });
+        Assert.True(ci.Ok, "check-ignore 应正常返回: " + ci.Error);
+        Assert.True(ci.Ignored.Contains("foo.pyc"), "*.py[cod] 应匹配 .pyc");
+        Assert.True(ci.Ignored.Contains("foo.pyd"), "*.py[cod] 应匹配 .pyd");
+        Assert.False(ci.Ignored.Contains("foo.pyx"), "*.py[cod] 不应匹配 .pyx");
+    }
+
+    [Test]
     public async Task Apply_NoOriginal_CreatesFile_NoBackup()
     {
         string repo = await InitRepoWithCommit("no-original", ("a.txt", "a\n"));
