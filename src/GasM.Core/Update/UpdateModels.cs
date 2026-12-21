@@ -34,8 +34,60 @@ public enum UpdateCheckOutcome
     NetworkError,
     /// <summary>更新源返回错误状态码（非 404）。</summary>
     HttpError,
-    /// <summary>响应内容无法解析为有效发布。</summary>
+/// <summary>响应内容无法解析为有效发布。</summary>
     ParseError,
+}
+
+/// <summary>更新检查失败的结构化错误类别（用于失败退避决策与日志诊断；与 <see cref="UpdateCheckOutcome"/> 并行，不替代之）。</summary>
+public enum UpdateFailureKind
+{
+    /// <summary>无失败（成功路径）。</summary>
+    None = 0,
+    /// <summary>速率限制：429，或 403 且带配额耗尽/Retry-After 信号。</summary>
+    RateLimited,
+    /// <summary>更新源服务端错误：5xx。</summary>
+    ServerError,
+    /// <summary>网络/传输层错误：DNS、连接失败、HttpRequestException。</summary>
+    NetworkError,
+    /// <summary>请求超时。</summary>
+    Timeout,
+    /// <summary>响应解析失败。</summary>
+    ParseError,
+    /// <summary>仓库存在但无发布（404）。</summary>
+    NotFound,
+    /// <summary>其他非成功 HTTP 状态（如非限流的 403、其他 4xx）。</summary>
+    HttpOther,
+}
+
+/// <summary>
+/// 一次失败更新检查的结构化诊断：HTTP 状态码、响应正文 message、GitHub 速率限制头、Retry-After 与错误类别。
+/// 仅失败路径携带；用于 JSONL 日志诊断与失败退避决策，不改变既有 <see cref="UpdateCheckResult"/> 语义。
+/// </summary>
+public sealed record UpdateCheckDiagnostics
+{
+    /// <summary>HTTP 状态码（无 HTTP 响应时为 null，如纯超时/断网）。</summary>
+    public int? HttpStatusCode { get; init; }
+
+    /// <summary>响应正文中的 message 字段（best-effort 提取并截断；非 JSON 正文时为 null）。</summary>
+    public string? ServerMessage { get; init; }
+
+    /// <summary>X-RateLimit-Limit 请求头。</summary>
+    public long? RateLimitLimit { get; init; }
+
+    /// <summary>X-RateLimit-Remaining 请求头。</summary>
+    public long? RateLimitRemaining { get; init; }
+
+    /// <summary>X-RateLimit-Reset 请求头（Unix 秒解析为 DateTimeOffset）。</summary>
+    public DateTimeOffset? RateLimitReset { get; init; }
+
+    /// <summary>X-RateLimit-Resource 请求头。</summary>
+    public string? RateLimitResource { get; init; }
+
+    /// <summary>Retry-After 请求头（秒；仅解析整数秒，HTTP-date 形式不解析）。</summary>
+    public int? RetryAfterSeconds { get; init; }
+
+    /// <summary>结构化错误类别。</summary>
+    public UpdateFailureKind FailureKind { get; init; }
 }
 
 /// <summary>一次更新检查的结果。</summary>
@@ -43,7 +95,8 @@ public sealed record UpdateCheckResult(
     UpdateCheckOutcome Outcome,
     UpdateReleaseInfo? Release,
     string? ErrorDetail,
-    DateTimeOffset CheckedAtUtc)
+    DateTimeOffset CheckedAtUtc,
+    UpdateCheckDiagnostics? Diagnostics = null)
 {
     public bool IsSuccess => Outcome == UpdateCheckOutcome.Success;
 

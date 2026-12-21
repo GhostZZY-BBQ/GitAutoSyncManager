@@ -1187,6 +1187,7 @@ public partial class MainWindow : Window
                 outcome = result.Outcome.ToString(),
                 latestTag = result.Release?.TagName,
                 detail = result.ErrorDetail,
+                diagnostics = UpdateDiagnostics(result),
             });
             RenderUpdateResult(result);
         }
@@ -1345,10 +1346,27 @@ public partial class MainWindow : Window
             outcome = result.Outcome.ToString(),
             latestTag = result.Release?.TagName,
             detail = result.ErrorDetail,
+            diagnostics = UpdateDiagnostics(result),
         });
         RenderUpdateResult(result);
         RefreshUpdateLastCheckText();
     }
+
+    /// <summary>把检查失败的结构化诊断（HTTP 状态、服务端消息、速率限制头、失败类别）压缩为可日志化对象，便于排查 403/限流等问题；成功或无诊断时返回 null。</summary>
+    private static object? UpdateDiagnostics(UpdateCheckResult result) =>
+        result.Diagnostics is not { } d
+            ? null
+            : new
+            {
+                failureKind = d.FailureKind.ToString(),
+                httpStatus = d.HttpStatusCode,
+                serverMessage = d.ServerMessage,
+                rateLimitLimit = d.RateLimitLimit,
+                rateLimitRemaining = d.RateLimitRemaining,
+                rateLimitResetUtc = d.RateLimitReset?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                rateLimitResource = d.RateLimitResource,
+                retryAfterSeconds = d.RetryAfterSeconds,
+            };
 
     private void RefreshUpdateLastCheckText()
     {

@@ -430,6 +430,7 @@ internal static class L10nEn
         ["Msg_Update_ParseFailed"] = "Cannot parse release information: {0}",
         ["Msg_Update_RequestTimeout"] = "Request timed out ({0} seconds)",
         ["Msg_Update_ResponseEmpty"] = "Response body is empty",
+        ["Msg_Update_ResponseTooLarge"] = "Response body exceeds the size limit",
         ["Msg_Update_RootNotObject"] = "Response root is not an object",
         ["Msg_Update_MissingTag"] = "Missing tag_name",
         ["Msg_Update_TagNoVersion"] = "tag_name does not contain a valid version: {0}",

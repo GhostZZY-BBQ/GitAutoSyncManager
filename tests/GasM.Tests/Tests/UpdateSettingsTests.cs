@@ -134,4 +134,171 @@ public sealed class UpdateSettingsTests : IDisposable
         UpdateSettings s = UpdateSettings.Load(settings);
         Assert.Null(s.LastCheckUtc, "坏值应按从未检查处理（立即具备检查资格）");
     }
+
+    // ---------- 失败退避：ComputeBackoffUntil 纯逻辑 ----------
+
+    private static readonly DateTime BackoffNow = new DateTime(2026, 1, 10, 12, 0, 0, DateTimeKind.Utc);
+
+    [Test]
+    public void ComputeBackoffUntil_RateLimited_RespectsRetryAfter()
+    {
+        var diag = new UpdateCheckDiagnostics { HttpStatusCode = 429, FailureKind = UpdateFailureKind.RateLimited, RetryAfterSeconds = 120 };
+        DateTime backoff = UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, diag, 1, BackoffNow);
+        Assert.Equal(BackoffNow.AddSeconds(120), backoff, "Retry-After=120s 应被直接采用");
+    }
+
+    [Test]
+    public void ComputeBackoffUntil_RateLimited_TinyRetryAfter_FlooredToOneMinute()
+    {
+        var diag = new UpdateCheckDiagnostics { HttpStatusCode = 429, FailureKind = UpdateFailureKind.RateLimited, RetryAfterSeconds = 5 };
+        DateTime backoff = UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, diag, 1, BackoffNow);
+        Assert.Equal(BackoffNow.AddMinutes(1), backoff, "极小 Retry-After 应抬升到至少 1 分钟下限");
+    }
+
+    [Test]
+    public void ComputeBackoffUntil_RateLimited_UsesQuotaReset_WhenNoRetryAfter()
+    {
+        DateTimeOffset reset = new DateTimeOffset(BackoffNow.AddMinutes(30), TimeSpan.Zero);
+        var diag = new UpdateCheckDiagnostics { HttpStatusCode = 403, RateLimitRemaining = 0, FailureKind = UpdateFailureKind.RateLimited, RateLimitReset = reset };
+        DateTime backoff = UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, diag, 1, BackoffNow);
+        Assert.Equal(reset.UtcDateTime, backoff, "无 Retry-After 时应采用配额重置时刻");
+    }
+
+    [Test]
+    public void ComputeBackoffUntil_RateLimited_ExponentialAndCap_WhenNoSignals()
+    {
+        // 无 Retry-After/Reset：15 分钟基线指数退避，上限 2 小时
+        Assert.Equal(BackoffNow.AddMinutes(15), UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, null, 1, BackoffNow));
+        Assert.Equal(BackoffNow.AddMinutes(30), UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, null, 2, BackoffNow));
+        Assert.Equal(BackoffNow.AddMinutes(60), UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, null, 3, BackoffNow));
+        Assert.Equal(BackoffNow.AddHours(2), UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, null, 10, BackoffNow), "上限 2 小时");
+    }
+
+    [Test]
+    public void ComputeBackoffUntil_RateLimited_HugeRetryAfter_RespectedNotCapped()
+    {
+        // 审查修正 P1.1：Retry-After 是服务器明确指定的等待时间，2 小时上限只约束程序自算的指数退避，
+        // 不得截断服务器等待。10 小时的 Retry-After 应被原样遵守。
+        var diag = new UpdateCheckDiagnostics { HttpStatusCode = 429, FailureKind = UpdateFailureKind.RateLimited, RetryAfterSeconds = 10 * 3600 };
+        DateTime backoff = UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, diag, 1, BackoffNow);
+        Assert.Equal(BackoffNow.AddHours(10), backoff, "服务器指定的 Retry-After 不应被 2 小时上限截断");
+    }
+
+    [Test]
+    public void ComputeBackoffUntil_RateLimited_HugeRateLimitReset_RespectedNotCapped()
+    {
+        // 审查修正 P1.1：X-RateLimit-Reset 同样是服务器指定的等待时刻，超过 2 小时也不得截断。
+        DateTimeOffset reset = new DateTimeOffset(BackoffNow.AddHours(5), TimeSpan.Zero);
+        var diag = new UpdateCheckDiagnostics { HttpStatusCode = 403, RateLimitRemaining = 0, FailureKind = UpdateFailureKind.RateLimited, RateLimitReset = reset };
+        DateTime backoff = UpdateSettings.ComputeBackoffUntil(UpdateFailureKind.RateLimited, diag, 1, BackoffNow);
+        Assert.Equal(reset.UtcDateTime, backoff, "服务器指定的配额重置时刻（>2h）不应被截断");
+    }
+
+    [Test]
+    public void ComputeBackoffUntil_Transient_Exponential_10mBase_Cap6h()
+    {
+        foreach (UpdateFailureKind kind in new[] { UpdateFailureKind.ServerError, UpdateFailureKind.NetworkError, UpdateFailureKind.Timeout })
+        {
+            Assert.Equal(BackoffNow.AddMinutes(10), UpdateSettings.ComputeBackoffUntil(kind, null, 1, BackoffNow), kind.ToString());
+            Assert.Equal(BackoffNow.AddMinutes(20), UpdateSettings.ComputeBackoffUntil(kind, null, 2, BackoffNow), kind.ToString());
+            Assert.Equal(BackoffNow.AddMinutes(40), UpdateSettings.ComputeBackoffUntil(kind, null, 3, BackoffNow), kind.ToString());
+            Assert.Equal(BackoffNow.AddHours(6), UpdateSettings.ComputeBackoffUntil(kind, null, 20, BackoffNow), kind.ToString() + " 上限 6 小时");
+        }
+    }
+
+    [Test]
+    public void ComputeBackoffUntil_Other_Exponential_30mBase_Cap6h()
+    {
+        foreach (UpdateFailureKind kind in new[] { UpdateFailureKind.HttpOther, UpdateFailureKind.ParseError, UpdateFailureKind.NotFound })
+        {
+            Assert.Equal(BackoffNow.AddMinutes(30), UpdateSettings.ComputeBackoffUntil(kind, null, 1, BackoffNow), kind.ToString());
+            Assert.Equal(BackoffNow.AddMinutes(60), UpdateSettings.ComputeBackoffUntil(kind, null, 2, BackoffNow), kind.ToString());
+            Assert.Equal(BackoffNow.AddHours(6), UpdateSettings.ComputeBackoffUntil(kind, null, 30, BackoffNow), kind.ToString() + " 上限 6 小时");
+        }
+    }
+
+    // ---------- ShouldCheckNow 5 参（含退避窗口） ----------
+
+    [Test]
+    public void ShouldCheckNow_5Arg_BackoffInFuture_SuppressesCheck()
+    {
+        DateTime now = new DateTime(2026, 1, 10, 12, 0, 0, DateTimeKind.Utc);
+        DateTime backoff = now.AddMinutes(30);
+        // 间隔早已达到，但仍在退避窗口内 → 不查（防止失败风暴）
+        Assert.False(UpdateSettings.ShouldCheckNow(now.AddHours(-100), 24, backoff, now, enabled: true),
+            "退避窗口内不得发起自动检查");
+    }
+
+    [Test]
+    public void ShouldCheckNow_5Arg_BackoffExpired_FallsBackToInterval()
+    {
+        DateTime now = new DateTime(2026, 1, 10, 12, 0, 0, DateTimeKind.Utc);
+        DateTime backoff = now.AddMinutes(-5); // 退避已过
+        Assert.True(UpdateSettings.ShouldCheckNow(now.AddHours(-25), 24, backoff, now, enabled: true),
+            "退避过期且间隔达到 → 可查");
+        // 退避已过但间隔未达到 → 仍不查
+        Assert.False(UpdateSettings.ShouldCheckNow(now.AddHours(-1), 24, backoff, now, enabled: true));
+    }
+
+    [Test]
+    public void ShouldCheckNow_5Arg_Disabled_WithBackoff_NeverChecks()
+    {
+        DateTime now = new DateTime(2026, 1, 10, 12, 0, 0, DateTimeKind.Utc);
+        Assert.False(UpdateSettings.ShouldCheckNow(null, 24, now.AddMinutes(30), now, enabled: false));
+    }
+
+    [Test]
+    public void ShouldCheckNow_4Arg_StillWorks_EquivalentToNullBackoff()
+    {
+        // 既有 4 参重载行为不变（等价 backoff=null）
+        DateTime now = new DateTime(2026, 1, 10, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True(UpdateSettings.ShouldCheckNow(null, 24, now, enabled: true));
+        Assert.False(UpdateSettings.ShouldCheckNow(now.AddHours(-1), 24, now, enabled: true));
+    }
+
+    // ---------- 退避状态持久化（真实 SQLite） ----------
+
+    [Test]
+    public void Load_WithNoKeys_BackoffDefaultsToNullAndZero()
+    {
+        SettingsRepository settings = OpenSettings();
+        UpdateSettings s = UpdateSettings.Load(settings);
+        Assert.Null(s.BackoffUntilUtc, "默认无退避");
+        Assert.Null(s.LastFailureUtc);
+        Assert.Equal(0, s.ConsecutiveFailures, "默认连续失败计数为 0");
+    }
+
+    [Test]
+    public void SaveBackoffState_RoundTripsAcrossReopen()
+    {
+        string dbPath = Path.Combine(_dir, "backoff.db");
+        DateTime backoff = new DateTime(2026, 6, 2, 9, 0, 0, DateTimeKind.Utc);
+        DateTime lastFailure = new DateTime(2026, 6, 2, 8, 45, 0, DateTimeKind.Utc);
+        using (Database db1 = Database.Open(dbPath))
+        {
+            UpdateSettings.SaveBackoffState(db1.Settings, backoff, 3);
+            UpdateSettings.SaveLastFailureUtc(db1.Settings, lastFailure);
+        }
+        using (Database db2 = Database.Open(dbPath))
+        {
+            UpdateSettings s = UpdateSettings.Load(db2.Settings);
+            Assert.NotNull(s.BackoffUntilUtc);
+            Assert.Equal(backoff, s.BackoffUntilUtc!.Value);
+            Assert.Equal(DateTimeKind.Utc, s.BackoffUntilUtc.Value.Kind, "退避时刻必须保持 UTC");
+            Assert.Equal(3, s.ConsecutiveFailures);
+            Assert.NotNull(s.LastFailureUtc);
+            Assert.Equal(lastFailure, s.LastFailureUtc!.Value);
+        }
+    }
+
+    [Test]
+    public void SaveBackoffState_ClearBackoff_LoadsNull()
+    {
+        SettingsRepository settings = OpenSettings();
+        UpdateSettings.SaveBackoffState(settings, new DateTime(2026, 6, 2, 9, 0, 0, DateTimeKind.Utc), 3);
+        UpdateSettings.SaveBackoffState(settings, null, 0); // 成功路径清除退避
+        UpdateSettings s = UpdateSettings.Load(settings);
+        Assert.Null(s.BackoffUntilUtc, "清除后应为 null");
+        Assert.Equal(0, s.ConsecutiveFailures);
+    }
 }

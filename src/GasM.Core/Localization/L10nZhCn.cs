@@ -436,6 +436,7 @@ internal static class L10nZhCn
         ["Msg_Update_ParseFailed"] = "无法解析发布信息：{0}",
         ["Msg_Update_RequestTimeout"] = "请求超时（{0} 秒）",
         ["Msg_Update_ResponseEmpty"] = "响应内容为空",
+        ["Msg_Update_ResponseTooLarge"] = "响应内容超过大小上限",
         ["Msg_Update_RootNotObject"] = "响应根节点不是对象",
         ["Msg_Update_MissingTag"] = "缺少 tag_name",
         ["Msg_Update_TagNoVersion"] = "tag_name 不含有效版本号: {0}",
