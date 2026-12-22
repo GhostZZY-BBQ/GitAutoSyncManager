@@ -149,6 +149,41 @@ public sealed class GitRepo
     }
 
     /// <summary>
+    /// 仅把指定路径的索引条目同步到目标提交（等效于 git reset 配合这些路径的 pathspec），
+    /// 不触碰工作区、HEAD 或其他路径的索引条目。
+    /// 用途：隔离提交成功后主索引落后于新 HEAD，使 git status 对已提交文件报告幻象"已暂存"；
+    /// 全量 read-tree 同步（SyncIndexToHeadAsync）会清空用户其他暂存内容，故仅适用于无其他暂存时。
+    /// 本方法只同步"本次提交的路径"，既消除幻象暂存，又保留用户其余暂存区。
+    /// 对已删除或重命名移走（不在目标提交树中）的路径，会移除其主索引条目。
+    /// </summary>
+    public async Task<bool> SyncIndexPathsToCommitAsync(
+        string commitOid, IReadOnlyList<string> filesRelative, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(commitOid) || filesRelative.Count == 0) return false;
+
+        string tempDir = ResolveTempDir();
+        string tempPathspec = Path.Combine(tempDir, $"gasM-pathspec-{Guid.NewGuid():N}");
+        try
+        {
+            await File.WriteAllBytesAsync(
+                tempPathspec,
+                Utf8NoBom.GetBytes(string.Join('\0', filesRelative) + "\0"), ct);
+
+            var r = await Git(new[]
+            {
+                "reset", commitOid,
+                $"--pathspec-from-file={tempPathspec}",
+                "--pathspec-file-nul",
+            }, ct: ct);
+            return r.Success;
+        }
+        finally
+        {
+            TryDelete(tempPathspec);
+        }
+    }
+
+    /// <summary>
     /// 工作区状态（porcelain v1, -z, -b 解析）。
     /// 使用 --untracked-files=all：未跟踪目录不被折叠，逐文件上报，
     /// 同步引擎据此对每个新文件独立执行排除规则与文件策略。

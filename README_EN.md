@@ -8,6 +8,7 @@ GasM is designed for users who maintain several Git projects and prefer a graphi
 
 - **Multiple repository management** — Manage several local Git repositories in one window.
 - **One-click upload** — Check repository changes and commit and push eligible updates through one workflow.
+- **File changes and selective upload** — View all uncommitted changes in a repository's working tree; after selecting files, commit and push only the selected files, leaving unselected changes untouched.
 - **Scheduled scanning and upload** — Scan enabled repositories at a configured interval and upload eligible changes automatically.
 - **Automatic commit messages** — Generate a non-empty commit message, with a fallback summary if generation fails.
 - **Gitignore optimization** — Check a project's `.gitignore` rules, preview suggested improvements, and apply them safely after confirmation.
@@ -49,8 +50,9 @@ dotnet build src/GasM.App/GasM.App.csproj -c Release
 
 1. Add existing local Git repositories in **Repository Management**.
 2. Use **One-click Upload** when needed, or enable **Scheduled Scanning and Upload** in Settings and choose an interval.
-3. Review results in **Sync History** and **Runtime Logs**.
-4. Use Gitignore optimization to review the scan results and suggested rules, then confirm whether to apply them.
+3. To sync only some files, open **File Changes**, review uncommitted changes, select files and click **Upload Selected Files**; unselected changes are not committed or pushed.
+4. Review results in **Sync History** and **Runtime Logs**.
+5. Use Gitignore optimization to review the scan results and suggested rules, then confirm whether to apply them.
 
 Scheduled scanning runs only while GasM is running. Clicking the window's close button (X) exits the application completely. Clicking the minimize button (—) hides it in the system tray while background tasks continue. Double-click the tray icon to restore the main window, or use the tray menu to exit.
 
@@ -59,6 +61,7 @@ Scheduled scanning runs only while GasM is running. Clicking the window's close 
 - GasM does not run `git pull`, force-push, `reset` or `clean`.
 - A remote branch that is ahead blocks the push; GasM does not overwrite remote history.
 - If the user's staging area already contains staged changes, automatic committing yields and does not include those staged files.
+- Selective upload uses an isolated index commit: only the selected files are committed, without touching your staging area or unselected changes; suspected secrets block the commit.
 - Secret detection cannot identify every possible sensitive value. Review repository contents and avoid committing passwords, tokens or private keys.
 - Gitignore optimization displays its findings and suggestions first; rules are applied only after user confirmation.
 - GasM does not resolve merge conflicts automatically. Use Git tools to resolve remote changes before uploading again.

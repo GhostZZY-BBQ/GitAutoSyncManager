@@ -32,6 +32,10 @@ x86/
 # Test temporary directories and outputs
 .testtmp/
 **/.testtmp/
+# In-workspace test artifact root (temporary exception while F:\test\GasM is
+# blocked by Low-integrity process sandbox; see .test-artifacts/README).
+.test-artifacts/
+**/.test-artifacts/
 screenshots/
 **/wtemp/
 TestResults/

@@ -33,7 +33,7 @@
                            TextWrapping="Wrap" LineHeight="22"/>
                 <TextBlock DockPanel.Dock="Bottom" x:Name="VersionText" Margin="20,0,16,16"
                            Foreground="{StaticResource SidebarMutedBrush}" FontSize="11"
-                           Text="v1.0.0"/>
+                           Text="v1.1.0"/>
                 <StackPanel Margin="0,6,0,0">
                     <RadioButton x:Name="NavDashboard" Style="{StaticResource NavItemStyle}"
                                  GroupName="MainNav" Content="{loc:Loc Nav_Dashboard}"
@@ -41,6 +41,9 @@
                     <RadioButton x:Name="NavRepos" Style="{StaticResource NavItemStyle}"
                                  GroupName="MainNav" Content="{loc:Loc Nav_Repos}"
                                  Checked="OnNavReposChecked"/>
+                    <RadioButton x:Name="NavFileChanges" Style="{StaticResource NavItemStyle}"
+                                 GroupName="MainNav" Content="{loc:Loc Nav_FileChanges}"
+                                 Checked="OnNavFileChangesChecked"/>
                     <RadioButton x:Name="NavHistory" Style="{StaticResource NavItemStyle}"
                                  GroupName="MainNav" Content="{loc:Loc Nav_History}"
                                  Checked="OnNavHistoryChecked"/>
@@ -219,10 +222,11 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                    </Grid.RowDefinitions>
+                                         <RowDefinition Height="Auto"/>
+                                         <RowDefinition Height="Auto"/>
+                                         <RowDefinition Height="Auto"/>
+                                         <RowDefinition Height="Auto"/>
+                                     </Grid.RowDefinitions>
                                     <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc Dash_Scan}" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
                                     <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Margin="0,4,0,4">
                                         <CheckBox x:Name="DashScanCheck" Content="{loc:Loc Dash_ScanEnabled}" VerticalAlignment="Center"
@@ -237,11 +241,16 @@
                                     <TextBlock Grid.Row="1" Grid.Column="1" x:Name="UploadAheadText" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,4" Text="—" TextTrimming="CharacterEllipsis" ToolTip="{loc:Loc Dash_PendingTip}"/>
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Loc Dash_LastUpload}" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
                                     <TextBlock Grid.Row="2" Grid.Column="1" x:Name="UploadLastRunText" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,4" Text="—" TextTrimming="CharacterEllipsis" ToolTip="{loc:Loc Dash_LastUploadTip}"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="{loc:Loc Files_WorkbenchPending}" Style="{StaticResource SecondaryTextStyle}" Margin="0,4,0,4"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" x:Name="FileChangesPendingText" Style="{StaticResource BodyTextStyle}" Margin="0,4,0,4" Text="—" TextTrimming="CharacterEllipsis"/>
                                 </Grid>
                                 <Border Margin="0,12,0,0" BorderBrush="{StaticResource RowSeparatorBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
                                     <TextBlock x:Name="UploadProgressText" Style="{StaticResource SecondaryTextStyle}"
                                                TextWrapping="Wrap" Text="{loc:Loc Dash_ProgressDefault}"/>
                                 </Border>
+                                <Button x:Name="FileChangesEntryButton" Content="{loc:Loc Files_WorkbenchEntry}"
+                                        Margin="0,10,0,0" Padding="12,0" HorizontalAlignment="Left"
+                                        Click="OnFileChangesEntryClick"/>
                             </StackPanel>
                         </Border>
 
@@ -424,7 +433,117 @@
                 </Border>
             </DockPanel>
 
-            <!-- ========== 页面 3：同步历史（真实数据库历史；仓库筛选 + beforeId 分页） ========== -->
+            <!-- ========== 页面 3：文件变更（v1.1.0：查看未提交变更；勾选文件后仅提交并推送选中文件） ========== -->
+            <DockPanel x:Name="FileChangesView" Margin="24,20,24,14" Visibility="Collapsed">
+
+                <!-- 页头：标题 + 副标题 + 仓库选择/刷新/全选/取消/上传选中 -->
+                <Grid DockPanel.Dock="Top">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                        <TextBlock Text="{loc:Loc Files_Title}"
+                                   Style="{StaticResource PageTitleTextStyle}"
+                                   VerticalAlignment="Center"/>
+                        <TextBlock Text="{loc:Loc Files_Subtitle}"
+                                   Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" MaxWidth="760"
+                                   Foreground="{StaticResource TextSecondaryBrush}"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{loc:Loc Files_Repo}" VerticalAlignment="Center" Margin="0,0,8,0"
+                                   FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}"/>
+                        <ComboBox x:Name="FileChangesRepoFilter" Width="180" Height="32"
+                                  Margin="0,0,12,0" VerticalAlignment="Center"
+                                  SelectionChanged="OnFileChangesFilterChanged"/>
+                        <Button Content="{loc:Loc Common_Refresh}" Padding="12,0"
+                                VerticalAlignment="Center" Margin="0,0,8,0" Click="OnFileChangesRefreshClick"/>
+                        <Button x:Name="FileChangesSelectAllButton" Content="{loc:Loc Files_SelectAll}"
+                                Padding="12,0" VerticalAlignment="Center" Margin="0,0,8,0"
+                                Click="OnFileChangesSelectAllClick"/>
+                        <Button x:Name="FileChangesDeselectAllButton" Content="{loc:Loc Files_DeselectAll}"
+                                Padding="12,0" VerticalAlignment="Center" Margin="0,0,12,0"
+                                Click="OnFileChangesDeselectAllClick"/>
+                        <Button x:Name="FileChangesUploadButton" Content="{loc:Loc Files_UploadSelected}"
+                                Style="{StaticResource PrimaryButton}" VerticalAlignment="Center"
+                                Click="OnFileChangesUploadClick"
+                                ToolTip="{loc:Loc Files_UploadSelectedTip}"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 上传结果条（仅在有结果时显示；文本经统一翻译机制在语言切换时重呈现） -->
+                <Border DockPanel.Dock="Bottom" x:Name="FileChangesResultBorder" Visibility="Collapsed"
+                        Margin="0,12,0,0" Background="{StaticResource SurfaceBrush}"
+                        CornerRadius="8" BorderBrush="{StaticResource CardBorderBrush}"
+                        BorderThickness="1" Padding="14,10">
+                    <TextBlock x:Name="FileChangesResultText" Style="{StaticResource BodyTextStyle}"
+                               TextWrapping="Wrap"/>
+                </Border>
+
+                <!-- 变更列表：白色内容区（列头 + 行 + 状态提示覆盖层） -->
+                <Border Margin="0,16,0,0" Background="{StaticResource SurfaceBrush}"
+                        CornerRadius="8" BorderBrush="{StaticResource CardBorderBrush}"
+                        BorderThickness="1" SnapsToDevicePixels="True">
+                    <DockPanel>
+                        <!-- 列头（勾选列留空；计数摘要靠右） -->
+                        <Border DockPanel.Dock="Top" BorderBrush="{StaticResource RowSeparatorBrush}"
+                                BorderThickness="0,0,0,1" Padding="16,9">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="32"/>
+                                    <ColumnDefinition Width="72"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="1" Text="{loc:Loc Files_ColStatus}" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}"/>
+                                <TextBlock Grid.Column="2" Text="{loc:Loc Files_ColPath}" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondaryBrush}"/>
+                                <TextBlock Grid.Column="2" x:Name="FileChangesCountText" HorizontalAlignment="Right"
+                                           FontSize="12" Foreground="{StaticResource TextTertiaryBrush}"
+                                           Visibility="Collapsed"/>
+                            </Grid>
+                        </Border>
+
+                        <Grid>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ItemsControl x:Name="FileChangesList" Margin="0,2">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{StaticResource RowSeparatorBrush}"
+                                                    BorderThickness="0,0,0,1" Padding="16,8">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="32"/>
+                                                        <ColumnDefinition Width="72"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <CheckBox Grid.Column="0" IsChecked="{Binding IsChecked}"
+                                                              VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding StatusText}"
+                                                               FontSize="12" VerticalAlignment="Center"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding DisplayPath}"
+                                                               FontSize="13" VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                               ToolTip="{Binding DisplayPath}"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <!-- 状态提示（加载/空/无仓库/加载失败；居中覆盖层） -->
+                            <TextBlock x:Name="FileChangesStateText" Visibility="Collapsed"
+                                       Margin="24" FontSize="13" TextWrapping="Wrap"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextTertiaryBrush}"/>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+            </DockPanel>
+
+            <!-- ========== 页面 4：同步历史（真实数据库历史；仓库筛选 + beforeId 分页） ========== -->
             <DockPanel x:Name="HistoryView" Margin="24,20,24,14" Visibility="Collapsed">
 
                 <!-- 页头：标题 + 仓库筛选 + 刷新 -->
@@ -533,7 +652,7 @@
                 </Border>
             </DockPanel>
 
-            <!-- ========== 页面 4：运行日志（JSONL 日志文件真实尾部；5 秒自动刷新） ========== -->
+            <!-- ========== 页面 5：运行日志（JSONL 日志文件真实尾部；5 秒自动刷新） ========== -->
             <DockPanel x:Name="LogView" Margin="24,20,24,14" Visibility="Collapsed">
 
                 <!-- 页头：标题 + 日志路径 + 操作 -->
@@ -578,7 +697,7 @@
                 </Border>
             </DockPanel>
 
-            <!-- ========== 页面 5：设置（关于 / 检查更新 / 端口检测；全部真实功能） ========== -->
+            <!-- ========== 页面 6：设置（关于 / 检查更新 / 端口检测；全部真实功能） ========== -->
             <DockPanel x:Name="SettingsView" Margin="24,20,24,14" Visibility="Collapsed">
 
                 <Grid DockPanel.Dock="Top">

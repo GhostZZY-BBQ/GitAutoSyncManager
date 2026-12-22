@@ -355,6 +355,7 @@ public sealed class UpdateInstaller
         $script:newProcId = 0
         $script:newProcStartTicks = 0
         $script:helperStartTicks = 0
+        $script:selfPath = $PSCommandPath  # 脚本自身路径：Write-State 保留它，恢复辅助进程据此重启脚本
 
         function Write-Log([string]$msg) {
             try {
@@ -374,6 +375,7 @@ public sealed class UpdateInstaller
                     appExe = $AppExe
                     healthMarker = $HealthMarker
                     pendingState = $PendingState
+                    scriptPath = $script:selfPath
                     helperPid = $PID
                     helperStartTimeUtcTicks = $script:helperStartTicks
                     newPid = $script:newProcId

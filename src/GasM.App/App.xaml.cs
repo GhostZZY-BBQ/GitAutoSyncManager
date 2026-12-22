@@ -75,7 +75,7 @@ public partial class App : System.Windows.Application
             _logger = logger;
             _logger.Log("INFO", "应用启动", new
             {
-                version = "1.0.0",
+                version = "1.1.0",
                 pid = Environment.ProcessId,
                 baseDir,
                 updateHealthPending = updateHealth != null,

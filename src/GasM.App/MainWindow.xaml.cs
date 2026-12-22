@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using System.IO;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Threading;
 using System.Text;
 using GasM.Core.App;
 using GasM.Core.Data;
+using GasM.Core.Git;
 using GasM.Core.Localization;
 using GasM.Core.Models;
 using GasM.Core.Net;
@@ -22,7 +24,7 @@ using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
 namespace GasM.App;
 
 /// <summary>
-/// 主窗口：五页结构（工作台 / 仓库管理 / 同步历史 / 运行日志 / 设置）。
+/// 主窗口：六页结构（工作台 / 仓库管理 / 文件变更 / 同步历史 / 运行日志 / 设置）。
 /// 全部数据来自真实 EngineHost（SyncEngine）、真实数据库历史、真实 JSONL 日志文件、
 /// 真实 GitHub Release 接口与真实系统端口表，无任何模拟数据。
 /// 引擎事件（StateChanged/HistoryLogged/SessionsChanged）经 Dispatcher 封送后刷新 UI 并镜像到 JSONL 日志。
@@ -62,6 +64,13 @@ public partial class MainWindow : Window
     private readonly UploadService _uploadService;
     private readonly UploadScheduler _uploadScheduler;
 
+    // ---------- 文件变更页（v1.1.0：查看未提交变更；勾选文件后仅上传选中文件） ----------
+    private readonly SelectiveUploadService _selectiveUpload;
+    private readonly ObservableCollection<FileChangeRow> _fileChangeRows = new();
+    private readonly List<long> _fileChangesRepoIds = new();
+    private long? _fileChangesRepoId;
+    private int _fileChangesLoadToken; // 快速切换仓库或重复加载时丢弃过期结果
+
     /// <summary>工作台"定时/下次运行"时间文本的轻量定时刷新（15 秒；未推送计数不在此刷新，避免频繁调用 git）。</summary>
     private DispatcherTimer? _dashboardTimer;
 
@@ -72,7 +81,7 @@ public partial class MainWindow : Window
     private static readonly int[] CommonPorts = { 80, 443, 1433, 3306, 3389, 5432, 5173, 6379, 8000, 8080, 8443, 9000, 27017 };
     private readonly PortScanner _portScanner = new();
     private UpdateVersion _currentVersion;
-    private string _currentVersionText = "v1.0.0";
+    private string _currentVersionText = "v1.1.0";
 
     // ---------- 设置页：更新流程（检查→下载→校验→安装）与自动检查调度 ----------
     private UpdateManager? _updateManager;
@@ -99,6 +108,10 @@ public partial class MainWindow : Window
         _logger = logger;
         _uploadService = uploadService;
         _uploadScheduler = uploadScheduler;
+
+        // 文件变更页（v1.1.0）：选择性上传服务；与一键上传/自动扫描共用 UploadService 的仓库级锁与全局守卫
+        _selectiveUpload = new SelectiveUploadService(host, uploadService, logger);
+        _selectiveUpload.HistoryLogged += OnUploadHistoryLogged;
 
         _host.SessionsChanged += OnSessionsChanged;
 
@@ -181,6 +194,7 @@ public partial class MainWindow : Window
         StopLogAutoRefresh();
         try { _dashboardTimer?.Stop(); } catch { }
         try { _updateAutoTimer?.Stop(); } catch { }
+        try { _selectiveUpload.Dispose(); } catch { } // 取消进行中的选择性上传并释放资源
         base.OnClosed(e);
     }
 
@@ -244,6 +258,8 @@ public partial class MainWindow : Window
             PopulateHistoryFilter();
             RefreshHistory();
             if (LogView.Visibility == Visibility.Visible) RefreshLogTail();
+            PopulateFileChangesFilter();
+            if (FileChangesView.Visibility == Visibility.Visible) RefreshFileChanges();
         }
         catch { /* 应用正在退出或宿主已停止：忽略刷新失败 */ }
     }
@@ -313,6 +329,7 @@ public partial class MainWindow : Window
         EmptyReposText.Visibility = repos.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatusBar();
         PopulateHistoryFilter();
+        PopulateFileChangesFilter();
         if (_isReady) RefreshDashboard();
         RefreshAheadCounts();
         ScheduleHistoryRefresh();
@@ -357,7 +374,7 @@ public partial class MainWindow : Window
         StatusBarText.Text = L10n.F("Status_Bar", total, watching, paused, abnormal, logName);
     }
 
-    // ---------- 页面导航（五页） ----------
+    // ---------- 页面导航（六页） ----------
 
     private void OnNavDashboardChecked(object sender, RoutedEventArgs e)
     {
@@ -371,6 +388,14 @@ public partial class MainWindow : Window
     {
         if (!_isReady) return;
         ShowPage(ReposView);
+    }
+
+    private void OnNavFileChangesChecked(object sender, RoutedEventArgs e)
+    {
+        if (!_isReady) return;
+        ShowPage(FileChangesView);
+        PopulateFileChangesFilter();
+        RefreshFileChanges();
     }
 
     private void OnNavHistoryChecked(object sender, RoutedEventArgs e)
@@ -396,11 +421,12 @@ public partial class MainWindow : Window
         RefreshUploadSettingsCard();
     }
 
-    /// <summary>显示指定页面并隐藏其余四页；离开日志页时停止其自动刷新。</summary>
+    /// <summary>显示指定页面并隐藏其余五页；离开日志页时停止其自动刷新。</summary>
     private void ShowPage(UIElement active)
     {
         DashboardView.Visibility = active == DashboardView ? Visibility.Visible : Visibility.Collapsed;
         ReposView.Visibility = active == ReposView ? Visibility.Visible : Visibility.Collapsed;
+        FileChangesView.Visibility = active == FileChangesView ? Visibility.Visible : Visibility.Collapsed;
         HistoryView.Visibility = active == HistoryView ? Visibility.Visible : Visibility.Collapsed;
         LogView.Visibility = active == LogView ? Visibility.Visible : Visibility.Collapsed;
         SettingsView.Visibility = active == SettingsView ? Visibility.Visible : Visibility.Collapsed;
@@ -464,6 +490,7 @@ public partial class MainWindow : Window
             foreach (RepoRow row in rows)
                 await row.RefreshAheadAsync();
             UpdateAheadTotal();
+            await RefreshFileChangesPendingCount();
         }
         catch { /* 宿主已停止 */ }
     }
@@ -862,6 +889,239 @@ public partial class MainWindow : Window
     private static bool TryParseIsoDt(string raw, out DateTime value) =>
         DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out value);
 
+    // ---------- 文件变更页（v1.1.0：查看未提交变更；勾选文件后仅上传选中文件） ----------
+
+    /// <summary>重建仓库下拉（每个仓库一项；选择性上传针对单仓库，故不提供"全部仓库"选项）；尽量保留当前选择，原仓库已移除时回到第一个。</summary>
+    private void PopulateFileChangesFilter()
+    {
+        long? keep = _fileChangesRepoId;
+        FileChangesRepoFilter.Items.Clear();
+        _fileChangesRepoIds.Clear();
+        try
+        {
+            foreach (RepoInfo repo in _host.GetRepos())
+            {
+                _fileChangesRepoIds.Add(repo.Id);
+                FileChangesRepoFilter.Items.Add(repo.Name);
+            }
+        }
+        catch { /* 宿主已停止 */ }
+
+        int index = 0;
+        if (keep is long id)
+        {
+            int pos = _fileChangesRepoIds.IndexOf(id);
+            if (pos >= 0) index = pos;
+            else _fileChangesRepoId = null; // 原仓库已被移除
+        }
+        FileChangesRepoFilter.SelectedIndex = index; // 触发 SelectionChanged 同步选择并重载列表
+    }
+
+    private void OnFileChangesFilterChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (!_isReady) return;
+        int idx = FileChangesRepoFilter.SelectedIndex;
+        _fileChangesRepoId = idx >= 0 && idx < _fileChangesRepoIds.Count ? _fileChangesRepoIds[idx] : null;
+        RefreshFileChanges();
+    }
+
+    private void OnFileChangesRefreshClick(object sender, RoutedEventArgs e) => RefreshFileChanges();
+
+    /// <summary>工作台上传卡入口：跳转到文件变更页（等同点击侧栏「文件变更」）。</summary>
+    private void OnFileChangesEntryClick(object sender, RoutedEventArgs e)
+    {
+        if (!_isReady) return;
+        NavFileChanges.IsChecked = true; // 未选中时触发 Checked 完成导航
+        if (FileChangesView.Visibility != Visibility.Visible)
+        {
+            ShowPage(FileChangesView); // 已选中时 Checked 不会重复触发：兜底导航
+            PopulateFileChangesFilter();
+            RefreshFileChanges();
+        }
+    }
+
+    /// <summary>全选/取消全选仅改变当前列表的勾选状态；实际上传仍需显式点击「上传选中文件」。</summary>
+    private void OnFileChangesSelectAllClick(object sender, RoutedEventArgs e) => SetAllFileChangesChecked(true);
+
+    private void OnFileChangesDeselectAllClick(object sender, RoutedEventArgs e) => SetAllFileChangesChecked(false);
+
+    private void SetAllFileChangesChecked(bool isChecked)
+    {
+        foreach (FileChangeRow row in _fileChangeRows) row.IsChecked = isChecked;
+    }
+
+    /// <summary>加载所选仓库的未提交变更（真实 git status，排除 .git/）；快速切换或重复加载时丢弃过期结果。仅在页面可见时执行。</summary>
+    private async void RefreshFileChanges()
+    {
+        if (!_isReady) return;
+        if (FileChangesView.Visibility != Visibility.Visible) return;
+        int token = ++_fileChangesLoadToken;
+        long? repoId = _fileChangesRepoId;
+
+        DetachFileChangeRowHandlers();
+        _fileChangeRows.Clear();
+        FileChangesCountText.Visibility = Visibility.Collapsed;
+        FileChangesStateText.Visibility = Visibility.Visible;
+        FileChangesStateText.Text = L10n.T("Files_Loading");
+
+        if (repoId is not long id)
+        {
+            FileChangesStateText.Text = L10n.T("Files_NoRepo");
+            return;
+        }
+
+        RepoInfo? repo;
+        try { repo = _host.GetRepo(id); }
+        catch (Exception ex)
+        {
+            if (token != _fileChangesLoadToken) return;
+            FileChangesStateText.Text = L10n.F("Files_LoadFailed", ex.Message);
+            return;
+        }
+        if (repo == null)
+        {
+            if (token != _fileChangesLoadToken) return;
+            FileChangesStateText.Text = L10n.T("Files_NoRepo");
+            return;
+        }
+
+        IReadOnlyList<GitStatusEntry> entries;
+        try { entries = await _selectiveUpload.GetChangeEntriesAsync(repo); }
+        catch (Exception ex)
+        {
+            if (token != _fileChangesLoadToken) return;
+            FileChangesStateText.Text = L10n.F("Files_LoadFailed", ex.Message);
+            _logger.Log("ERROR", "读取文件变更失败", new { repo.Name, error = ex.Message });
+            return;
+        }
+        if (token != _fileChangesLoadToken) return; // 期间又切换了仓库：丢弃过期结果
+
+        foreach (GitStatusEntry entry in entries)
+        {
+            var row = new FileChangeRow(repo.Id, entry.Path, SelectiveUploadService.Classify(entry), entry.OrigPath);
+            row.PropertyChanged += OnFileChangeRowSelectionChanged;
+            _fileChangeRows.Add(row);
+        }
+        FileChangesList.ItemsSource = _fileChangeRows;
+        UpdateFileChangesCount();
+
+        if (_fileChangeRows.Count == 0)
+        {
+            FileChangesStateText.Text = L10n.T("Files_Empty");
+            FileChangesStateText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            FileChangesStateText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnFileChangeRowSelectionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(FileChangeRow.IsChecked)) UpdateFileChangesCount();
+    }
+
+    private void DetachFileChangeRowHandlers()
+    {
+        foreach (FileChangeRow row in _fileChangeRows)
+            row.PropertyChanged -= OnFileChangeRowSelectionChanged;
+    }
+
+    /// <summary>"共 N 个变更（已选 M）"摘要；仅列表非空时显示。</summary>
+    private void UpdateFileChangesCount()
+    {
+        int selected = 0;
+        foreach (FileChangeRow row in _fileChangeRows) if (row.IsChecked) selected++;
+        FileChangesCountText.Text = L10n.F("Files_CountSummary", _fileChangeRows.Count, selected);
+        FileChangesCountText.Visibility = _fileChangeRows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>上传选中文件：仅提交并推送勾选文件（与一键上传/自动扫描共用仓库级锁；未选中变更与用户暂存区不受影响）。</summary>
+    private async void OnFileChangesUploadClick(object sender, RoutedEventArgs e)
+    {
+        if (!FileChangesUploadButton.IsEnabled) return;
+        if (_fileChangesRepoId is not long repoId) return;
+        List<string> selected = _fileChangeRows.Where(r => r.IsChecked).Select(r => r.Path).ToList();
+        if (selected.Count == 0)
+        {
+            SetText(FileChangesResultText, "Files_SelectNone");
+            FileChangesResultBorder.Visibility = Visibility.Visible;
+            return;
+        }
+
+        FileChangesUploadButton.IsEnabled = false;
+        FileChangesSelectAllButton.IsEnabled = false;
+        FileChangesDeselectAllButton.IsEnabled = false;
+        SetText(FileChangesResultText, "Files_UploadRunning");
+        FileChangesResultBorder.Visibility = Visibility.Visible;
+        _logger.Log("INFO", "用户操作: 选择性上传", new { repoId, fileCount = selected.Count });
+
+        try
+        {
+            SelectiveUploadOutcome outcome = await _selectiveUpload.UploadSelectedAsync(repoId, selected);
+            RenderFileChangeOutcome(outcome);
+        }
+        catch (Exception ex)
+        {
+            SetText(FileChangesResultText, "Msg_Upload_FailedWithError", L10n.T("Msg_Upload_TriggerManual"), ex.Message);
+            _logger.Log("ERROR", "选择性上传失败", new { repoId, error = ex.Message });
+        }
+        finally
+        {
+            FileChangesUploadButton.IsEnabled = true;
+            FileChangesSelectAllButton.IsEnabled = true;
+            FileChangesDeselectAllButton.IsEnabled = true;
+        }
+    }
+
+    /// <summary>渲染选择性上传结果（消息由 Core 本地化，语言切换时经统一机制重呈现）；随后重载列表与待处理计数。</summary>
+    private void RenderFileChangeOutcome(SelectiveUploadOutcome outcome)
+    {
+        string level = outcome.Kind switch
+        {
+            SelectiveUploadKind.Success => "INFO",
+            SelectiveUploadKind.CommittedPushFailed or SelectiveUploadKind.CommittedConflict
+                or SelectiveUploadKind.SecretBlocked => "WARN",
+            _ => "ERROR",
+        };
+        _logger.Log(level, $"选择性上传结果: {outcome.Kind} {outcome.Message}",
+            new { outcome.RepoId, outcome.RepoName, kind = outcome.Kind.ToString(), outcome.CommitOid });
+
+        string text = outcome.Message;
+        if (!string.IsNullOrWhiteSpace(outcome.Detail) && outcome.Detail != outcome.Message)
+            text += Environment.NewLine + outcome.Detail;
+        SetRuntimeText(FileChangesResultText, text);
+        FileChangesResultBorder.Visibility = Visibility.Visible;
+
+        try
+        {
+            RefreshFileChanges();
+            RefreshAheadCounts();
+        }
+        catch { /* 宿主已停止 */ }
+    }
+
+    /// <summary>全部启用仓库的未提交文件变更总数（本地 git status，不联网）；刷新工作台上传卡"待处理变更"行。</summary>
+    private async Task RefreshFileChangesPendingCount()
+    {
+        int total = 0;
+        try
+        {
+            foreach (RepoInfo repo in _host.GetRepos())
+            {
+                if (!repo.Enabled) continue;
+                try
+                {
+                    IReadOnlyList<GitStatusEntry> entries = await _selectiveUpload.GetChangeEntriesAsync(repo);
+                    total += entries.Count;
+                }
+                catch { /* 单仓库读取失败不影响总数 */ }
+            }
+        }
+        catch { return; } // 宿主已停止：保持旧值
+        SetDynamicText(FileChangesPendingText, () => total.ToString());
+    }
+
     // ---------- 同步历史页 ----------
 
     /// <summary>重建仓库筛选下拉（"全部仓库" + 各仓库名）；尽量保留当前筛选，仓库已删除时回到"全部"。</summary>
@@ -925,6 +1185,7 @@ public partial class MainWindow : Window
                     if (DashboardView.Visibility == Visibility.Visible) RefreshDashboard();
                     if (HistoryView.Visibility == Visibility.Visible) RefreshHistory();
                     if (LogView.Visibility == Visibility.Visible) RefreshLogTail();
+                    if (FileChangesView.Visibility == Visibility.Visible) RefreshFileChanges();
                 }
                 catch { /* 应用正在退出 */ }
             }, DispatcherPriority.Background);

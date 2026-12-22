@@ -17,6 +17,8 @@ public enum HistoryKind
     ManualUpload,
     /// <summary>定时上传成功（v2+）。</summary>
     ScheduledUpload,
+    /// <summary>选择性上传成功（v1.1.0+；仅提交用户勾选的文件）。</summary>
+    SelectiveUpload,
 }
 
 /// <summary>一条历史记录（提交、推送、失败、重试、用户操作等）。</summary>
